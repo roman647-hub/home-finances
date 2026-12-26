@@ -1,0 +1,15 @@
+node_modules/
+dist/
+public/ocr/
+public/offline-assets.json
+test-results/
+playwright-report/
+publish/
+*.tsbuildinfo
+.env*
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.json.backup
+home-finances-*.json
