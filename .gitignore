@@ -13,3 +13,8 @@ publish/
 *.webp
 *.json.backup
 home-finances-*.json
+home-finances-*.csv
+transaction_rules_v1.md
+local-data/
+*.personal.json
+Входящие/
