@@ -25,6 +25,7 @@ jobs:
         run: npm run build
         env:
           PWA_BASE: ${{ steps.pages.outputs.base_path }}/
+          PWA_SHARE_TARGET: enabled
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
