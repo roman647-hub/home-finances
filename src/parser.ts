@@ -1,49 +1,106 @@
-import { containsSecret, emptyDraft, type Draft } from './domain.ts';
+import { containsSecret, emptyDraft, parseAmount, type BankType, type Draft } from './domain.ts';
 
-const monthNames = 'января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря';
-const datePattern = new RegExp(`(?:^|\\n)[^\\n\\d]*?(\\d{1,2})\\s+(${monthNames})(?:\\s+(\\d{4}))?[^\\n]*`, 'giu');
+const months = 'января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря';
+const prefix = '(?:Оплата\\s+СБП|Оплата|Перевод|Поступление|Снятие|Списание)';
+const startPattern = new RegExp(`(^|\\n|(?<=\\s))(${prefix})(?=\\s|\\d|$)`, 'giu');
+const datePattern = new RegExp(`^[^\\d\\n]*?(\\d{1,2})\\s+(${months})(?:\\s+(\\d{4}))?[^\\n]*$`, 'iu');
+const moneyToken = '([\\d\\s]+(?:[.,]\\d{1,2})?)\\s*(?:руб(?:лей|ля|ль)?\\.?|[рp₽])(?![\\p{L}\\d])';
+const rejectPattern = /https?:\/\/|www\.|не\s+(?:выполнен[ао]?|проведен[ао]?|успешн[ао]?)|отмен[аеё]н[ао]?|отказ|отклонен[ао]?|недостаточно\s+средств|авторизаци|подтвердите|для\s+оплаты|оплатите|реклам|предлагаем/iu;
 
-export interface ParseResult { drafts: Draft[]; skippedSecrets: number }
+export interface ParseResult { drafts: Draft[]; skippedSecrets: number; skippedNonOperations: number }
+function bankType(label: string): BankType {
+  const key = label.toLocaleLowerCase('ru').replace(/\s+/g, ' ');
+  return key === 'оплата сбп' ? 'sbp_payment' : key === 'перевод' ? 'transfer'
+    : key === 'поступление' ? 'incoming' : key === 'снятие' ? 'withdrawal'
+    : key === 'списание' ? 'debit' : 'payment';
+}
 
-// Text is transient: only extracted, reviewed fields can reach the database.
+// Only extracted fields leave the parser. Raw SMS never goes to storage/logs.
 export function parseNotifications(input: string): ParseResult {
-  const text = input.replace(/\r/g, '').replace(/\u00a0/g, ' ');
-  const dates = [...text.matchAll(datePattern)].map(m => ({
-    index: m.index!, label: `${m[1]} ${m[2]}${m[3] ? ` ${m[3]}` : ' — укажите год'}`,
-  }));
-  const starts = [...text.matchAll(/(?:^|\n|(?<=\s))(Оплата|Поступление|Снятие)\s*(?=\d)/giu)];
-  const drafts: Draft[] = [];
-  let skippedSecrets = 0;
-  for (let i = 0; i < starts.length; i++) {
-    const start = starts[i].index!;
-    const end = starts[i + 1]?.index ?? text.length;
-    const followingDate = dates.find(d => d.index > start && d.index < end);
-    const block = text.slice(start, followingDate?.index ?? end).replace(/\s+/g, ' ').trim();
-    if (containsSecret(block)) { skippedSecrets++; continue; }
-    const context = dates.filter(d => d.index < start).at(-1);
-    const draft = emptyDraft();
-    draft.group = context?.label ?? 'Дата не видна на скриншоте';
-    draft.type = /^Поступление/i.test(block) ? 'income' : /^Снятие/i.test(block) ? 'withdrawal' : 'expense';
-    const amount = block.match(/^(?:Оплата|Поступление|Снятие)\s*([\d\s]+(?:[.,]\d{1,2})?)\s*[рp₽]/iu);
-    draft.amount = amount?.[1].replace(/\s/g, '') ?? '';
-    // OCR may mix visually identical Latin/Cyrillic letters in bank keywords.
-    // Normalize only the keyword match; do not guess account digits or party names.
-    const account = block.match(/(?:[КK][аa][рp][тt][аa]|[СC]ч[еёe]т)\s*[*∗•]\s*(\d{4})(?!\d)/iu);
-    draft.account = account ? `*${account[1]}` : '';
-    const balanceAt = block.search(/Баланс/iu);
-    if (account && balanceAt > account.index!) {
-      draft.party = block.slice(account.index! + account[0].length, balanceAt)
-        .replace(/^\s*от\s+/iu, '').trim();
+  if (input.length > 32_000) throw new Error('Текст SMS должен быть не длиннее 32 000 символов');
+  const text = input.replace(/\r\n?/g, '\n').replace(/[\u00a0\u202f]/g, ' ');
+  let dateGroup = 'Дата не видна на скриншоте';
+  let groupNumber = 0;
+  const chunks: { text: string; group: string }[] = [];
+  let pending = '';
+  const flush = () => { if (pending.trim()) chunks.push({ text: pending, group: dateGroup }); pending = ''; };
+  for (const line of text.split('\n')) {
+    const date = line.trim().match(datePattern);
+    if (date) {
+      flush(); groupNumber++;
+      dateGroup = `${date[1]} ${date[2].toLocaleLowerCase('ru')}${date[3] ? ` ${date[3]}` : ' — укажите год'}`;
+      if (chunks.some(c => c.group === dateGroup)) dateGroup += ` · группа ${groupNumber}`;
+    } else if (!line.trim()) {
+      flush();
+    } else {
+      pending += `${pending ? '\n' : ''}${line}`;
     }
-    // The first time within an SMS is the operation time. The later one may be delivery time.
-    const timeText = balanceAt >= 0 ? block.slice(balanceAt) : block.slice(account ? account.index! + account[0].length : block.length);
-    const time = timeText.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/u);
-    draft.time = time ? `${time[1].padStart(2, '0')}:${time[2]}` : '';
-    if (!draft.amount) draft.warnings.push('Не удалось прочитать сумму');
-    if (!draft.account) draft.warnings.push('Не удалось прочитать карту или счет');
-    if (!draft.party || balanceAt < 0 || !draft.time) draft.warnings.push('Сообщение неполное или обрезано — проверьте поля');
-    draft.selected = draft.warnings.length === 0;
-    drafts.push(draft);
   }
-  return { drafts, skippedSecrets };
+  flush();
+  const drafts: Draft[] = [];
+  let skippedSecrets = 0, skippedNonOperations = 0;
+  for (const chunk of chunks) {
+    // Even an unreadable amount starts a new SMS: never borrow the following mask.
+    const starts = [...chunk.text.matchAll(startPattern)];
+    const introduction = chunk.text.slice(0, starts[0]?.index ?? chunk.text.length);
+    const unsafeIntroduction = containsSecret(introduction) || rejectPattern.test(introduction);
+    for (let i = 0; i < starts.length; i++) {
+      const match = starts[i];
+      const raw = chunk.text.slice(match.index!, starts[i + 1]?.index ?? chunk.text.length).trimStart();
+      if (containsSecret(raw) || containsSecret(introduction)) { skippedSecrets++; continue; }
+      if (unsafeIntroduction || rejectPattern.test(raw)) { skippedNonOperations++; continue; }
+      const rawLines = raw.split('\n');
+      const unknownAt = rawLines.findIndex((line, n) => n > 0 && (
+        /^(?:Возврат|Зачисление|Пополнение|Покупка|СМС|SMS|Уважаем|Уведомление)(?:\s|:)/iu.test(line.trim())
+        || /^[\p{L}][^\n]*\d[.,\d\s]*\s*(?:р|руб|₽)[^\n]*(?:Карта|Сч[её]т)\s*[*∗•]/iu.test(line.trim())
+      ));
+      const candidate = unknownAt >= 0 ? rawLines.slice(0, unknownAt).join('\n') : raw;
+      const block = candidate.replace(/\s+/g, ' ').trim();
+      const draft = emptyDraft();
+      draft.group = chunk.group;
+      draft.bankType = bankType(match[2]);
+      draft.type = draft.bankType === 'incoming' ? 'income' : draft.bankType === 'withdrawal' ? 'withdrawal' : 'expense';
+      const amount = block.match(new RegExp(`^${prefix}\\s*${moneyToken}`, 'iu'));
+      draft.amount = amount?.[1].replace(/\s/g, '') ?? '';
+      const groupedAmount = amount?.[1].trim() ?? '';
+      const validGrouping = !groupedAmount.includes(' ') || /^\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?$/.test(groupedAmount);
+      if (!draft.amount || parseAmount(draft.amount) === null || !validGrouping) {
+        draft.amount = ''; draft.warnings.push('Не удалось однозначно прочитать сумму');
+      }
+      const feeMarkers = [...block.matchAll(/комисси[яию]/giu)];
+      if (feeMarkers.length) {
+        const fees = [...block.matchAll(new RegExp(`комисси[яию]\\s*[:—-]?\\s*${moneyToken}`, 'giu'))];
+        draft.feeAmount = fees.length === 1 ? fees[0][1].replace(/\s/g, '') : '';
+        const validFee = /^(?:0(?:[.,]0{1,2})?)$/.test(draft.feeAmount) || parseAmount(draft.feeAmount) !== null;
+        if (fees.length !== 1 || feeMarkers.length !== 1 || !validFee) {
+          draft.feeAmount = ''; draft.warnings.push('Проверьте комиссию');
+        }
+      }
+      const accounts = [...block.matchAll(/(?:[КK][аa][рp][тt][аa]|[СC]ч[еёe]т)\s*[*∗•]\s*(\d{4})(?!\d)/giu)];
+      const account = accounts[0];
+      draft.account = account ? `*${account[1]}` : '';
+      if (account) draft.accountKind = /^[КK]/u.test(account[0]) ? 'card' : 'account';
+      if (accounts.length !== 1) draft.warnings.push('Не удалось однозначно прочитать карту или счет');
+      const balanceAt = block.search(/Баланс/iu);
+      // A naked tail time without balance could be delivery time; do not guess.
+      const time = balanceAt >= 0 ? block.slice(balanceAt).match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/u) : null;
+      draft.time = time ? `${time[1].padStart(2, '0')}:${time[2]}` : '';
+      if (account && balanceAt > account.index!) {
+        draft.party = block.slice(account.index! + account[0].length, balanceAt)
+          .replace(new RegExp(`комисси[яию]\\s*[:—-]?\\s*${moneyToken}`, 'giu'), '')
+          .replace(/^\s*(?:от|для|получатель\s*:)\s+/iu, '').trim();
+      }
+      if (draft.party.length > 160 || /(?:\bкод\b|\bпароль\b|https?:|[*∗•]\d{4})/iu.test(draft.party)) {
+        draft.party = ''; draft.warnings.push('Проверьте контрагента');
+      }
+      if (!draft.party && draft.bankType !== 'debit') draft.warnings.push('Не удалось прочитать получателя или отправителя');
+      if (balanceAt < 0 || !draft.time) draft.warnings.push('Сообщение неполное или время операции не подтверждено');
+      if (unknownAt >= 0) {
+        draft.warnings.push('Рядом найден неизвестный формат сообщения — проверьте границы');
+      }
+      draft.selected = draft.warnings.length === 0;
+      drafts.push(draft);
+    }
+  }
+  return { drafts, skippedSecrets, skippedNonOperations };
 }

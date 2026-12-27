@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { decodeBackup, encodeBackup, MAX_BACKUP_SIZE, planRestore } from './backup';
-import { emptyDraft, fingerprint, fromOperation, money, operationLabels, toOperation, validateDraft, type Draft, type Operation } from './domain';
+import { bankLabels, emptyDraft, fingerprint, fromOperation, money, operationLabels, toOperation, validateDraft, type Draft, type Operation } from './domain';
+import { IntakePanel } from './IntakePanel';
 import { parseNotifications } from './parser';
 import { cancelOCR, recognize, warmupOCR } from './ocr';
 import { checkOfflineCache, registerPWA } from './pwa';
@@ -13,14 +14,21 @@ const messageOf = (error: unknown) => error instanceof Error ? error.message : '
 
 function DraftFields({ draft, onChange }: { draft: Draft; onChange: (patch: Partial<Draft>) => void }) {
   return <div className="fields">
-    <label>Тип операции<select value={draft.type} onChange={e => onChange({ type: e.target.value as Draft['type'] })}>
+    {draft.bankType && ['sbp_payment', 'transfer', 'debit'].includes(draft.bankType)
+      ? <label>Тип операции<input readOnly value={bankLabels[draft.bankType]} /></label>
+      : <label>Тип операции<select value={draft.type} onChange={e => {
+        const type = e.target.value as Draft['type'];
+        onChange({ type, bankType: draft.bankType ? type === 'income' ? 'incoming' : type === 'withdrawal' ? 'withdrawal' : 'payment' : undefined });
+      }}>
       <option value="expense">Оплата</option><option value="income">Поступление</option><option value="withdrawal">Снятие наличных</option>
-    </select></label>
+    </select></label>}
     <label>Сумма, ₽<input inputMode="decimal" value={draft.amount} onChange={e => onChange({ amount: e.target.value })} placeholder="0,00" /></label>
     <label>Дата<input type="date" value={draft.date} onChange={e => onChange({ date: e.target.value })} /></label>
     <label>Время операции<input type="time" value={draft.time} onChange={e => onChange({ time: e.target.value })} /></label>
     <label className="wide">Получатель / отправитель<input maxLength={160} value={draft.party} onChange={e => onChange({ party: e.target.value })} placeholder="Название или имя" /></label>
     <label className="wide">Карта / счет<input value={draft.account} maxLength={5} onChange={e => onChange({ account: e.target.value })} placeholder="*1234" /></label>
+    {draft.bankType && <p className="field-note wide">Банковский тип: {bankLabels[draft.bankType]}{draft.accountKind ? ` · ${draft.accountKind === 'card' ? 'карта' : 'счет'}` : ''}</p>}
+    {draft.feeAmount !== undefined && <label className="wide">Комиссия, ₽<input inputMode="decimal" value={draft.feeAmount} onChange={e => onChange({ feeAmount: e.target.value })} placeholder="Проверьте комиссию" /></label>}
   </div>;
 }
 
@@ -90,19 +98,34 @@ export default function App() {
     const print = fingerprint(toOperation(draft));
     return operations.some(op => op.id !== draft.id && fingerprint(op) === print);
   }
-  async function startOCR() {
-    if (!file) return;
+  function parseText(text: string) {
+    if (drafts.length && !window.confirm('Заменить текущие несохраненные результаты разбором текста SMS?')) return;
+    feedback();
+    try {
+      const parsed = parseNotifications(text);
+      setDrafts(parsed.drafts); setScanned(true);
+      setNotice(`Без OCR. Найдено операций: ${parsed.drafts.length}. Укажите дату и проверьте поля.${parsed.skippedSecrets ? ' Сообщения с кодами исключены.' : ''}${parsed.skippedNonOperations ? ' Неоперационные сообщения исключены.' : ''}`);
+    } catch { setError('Не удалось разобрать ввод. Вставьте только банковские SMS, не более 32 000 символов.'); }
+  }
+  async function startOCR(batch?: File[]) {
+    const sources = batch ?? (file ? [file] : []);
+    if (!sources.length) return;
     feedback(); setBusy(true); setProgress(0); setScanned(false);
     const token = ++run.current;
+    const collected: Draft[] = [];
+    let processingIndex = 0;
     try {
-      const text = await recognize(file, (value, status) => {
+      for (let i = 0; i < sources.length; i++) {
+      processingIndex = i;
+      const text = await recognize(sources[i], (value, status) => {
         if (token !== run.current) return;
         setProgress(Math.round(value * 100));
-        setOcrStatus(status === 'recognizing text' ? 'Читаем уведомления' : status === 'enhancing image contrast' ? 'Усиливаем контраст SMS' : 'Подготавливаем распознавание');
+        setOcrStatus(`${sources.length > 1 ? `${i + 1}/${sources.length} · ` : ''}${status === 'recognizing text' ? 'Читаем уведомления' : status === 'enhancing image contrast' ? 'Усиливаем контраст SMS' : 'Подготавливаем распознавание'}`);
       });
       if (token !== run.current) return;
       const parsed = parseNotifications(text);
-      setDrafts(parsed.drafts); setScanned(true);
+      collected.push(...parsed.drafts.map(d => sources.length > 1 ? { ...d, group: `Изображение ${i + 1} · ${d.group}` } : d));
+      setDrafts([...collected]); setScanned(true);
       if (parsed.drafts.length) {
         setNotice(`Найдено операций: ${parsed.drafts.length}. Проверьте каждую и укажите дату.${parsed.skippedSecrets ? ' Сообщения с кодами исключены.' : ''}`);
       } else {
@@ -111,7 +134,11 @@ export default function App() {
           : 'Не удалось прочитать текст. Попробуйте скриншот с более крупными и полностью видимыми SMS.');
       }
       setOcrReady(true);
-    } catch (e) { if (token === run.current) setError(messageOf(e)); }
+      }
+      if (sources.length > 1) setNotice(`Обработано изображений: ${sources.length}. Найдено операций: ${collected.length}. Проверьте каждую и укажите дату.`);
+    } catch (e) { if (token === run.current) setError(sources.length > 1
+      ? `Не удалось обработать изображение ${processingIndex + 1} из ${sources.length}. Последующие изображения не обработаны; уже полученные результаты доступны для проверки. ${messageOf(e)}`
+      : messageOf(e)); }
     finally { if (token === run.current) { setBusy(false); setOcrStatus(''); } }
   }
   async function stopOCR() {
@@ -226,7 +253,7 @@ export default function App() {
     <main>
       <div className="intro"><span className="eyebrow">ЛИЧНОЕ • ЛОКАЛЬНОЕ</span>
         <h1>{tab === 'scan' ? 'Из уведомлений —\nв порядок.' : tab === 'operations' ? 'Ваши операции.' : 'Все остается\nу вас.'}</h1>
-        <p>{tab === 'scan' ? 'Загрузите скриншот SMS. Проверьте результат и сохраните нужные операции.'
+        <p>{tab === 'scan' ? 'Вставьте текст SMS или загрузите скриншот. Проверьте результат и сохраните нужные операции.'
           : tab === 'operations' ? 'Подтвержденные записи хранятся в этом браузере на этом устройстве.'
           : 'Автономная работа и резервная копия вашей базы.'}</p>
       </div>
@@ -241,6 +268,10 @@ export default function App() {
       {error && <div className="message error" role="alert">{error}</div>}
 
       {tab === 'scan' && <>
+        <IntakePanel locked={locked} onText={parseText} onImages={async files => {
+          if (drafts.length && !window.confirm('Заменить несохраненные результаты распознаванием изображений?')) return;
+          setDrafts([]); await startOCR(files);
+        }} />
         <section className="panel upload-panel">
           <div className="section-heading"><h2>Скриншот SMS</h2><span className="step">01 / ЗАГРУЗКА</span></div>
           <input ref={fileInput} id="screenshot" className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" disabled={locked}
@@ -281,7 +312,7 @@ export default function App() {
                 const isDuplicate = duplicate(draft);
                 const issues = validateDraft(draft);
                 return <article className={`panel draft ${draft.selected ? '' : 'unselected'}`} key={draft.id}>
-                  <div className="draft-heading"><label className="checkbox"><input type="checkbox" checked={draft.selected} onChange={e => patchDraft(draft.id, { selected: e.target.checked })} /><strong>Операция {index + 1}</strong></label><span className={`tag ${draft.type}`}>{operationLabels[draft.type]}</span></div>
+                  <div className="draft-heading"><label className="checkbox"><input type="checkbox" checked={draft.selected} onChange={e => patchDraft(draft.id, { selected: e.target.checked })} /><strong>Операция {index + 1}</strong></label><span className={`tag ${draft.type}`}>{draft.bankType ? bankLabels[draft.bankType] : operationLabels[draft.type]}</span></div>
                   {draft.warnings.map(w => <p className="warning" key={w}>{w}</p>)}
                   <DraftFields draft={draft} onChange={patch => patchDraft(draft.id, patch)} />
                   {issues.length > 0 && <p className="field-note">{issues.join(' · ')}</p>}

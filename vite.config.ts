@@ -13,6 +13,9 @@ export default defineConfig(({ command }) => ({
         .replace("connect-src 'self'", "connect-src 'self' ws:") : html;
     },
   }, VitePWA({
+    strategies: 'injectManifest',
+    srcDir: 'src',
+    filename: 'sw.ts',
     registerType: 'prompt',
     injectRegister: false,
     manifest: {
@@ -24,13 +27,16 @@ export default defineConfig(({ command }) => ({
         { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
         { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
       ],
+      // Phase A (default): deploy the local POST handler first. Phase B only
+      // after device acceptance of that worker; never advertise to the old SW.
+      ...(process.env.PWA_SHARE_TARGET === 'enabled' ? { share_target: {
+        action: './receive-share', method: 'POST' as const, enctype: 'multipart/form-data' as const,
+        params: { title: 'title', text: 'text', url: 'url', files: [{ name: 'images', accept: ['image/png', 'image/jpeg', 'image/webp'] }] },
+      } } : {}),
     },
-    workbox: {
+    injectManifest: {
       globPatterns: ['**/*.{js,css,html,png,svg,json,wasm,gz}'],
       maximumFileSizeToCacheInBytes: 32 * 1024 * 1024,
-      navigateFallback: 'index.html',
-      cleanupOutdatedCaches: true,
-      clientsClaim: true,
     },
   })],
 }));

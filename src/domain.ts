@@ -1,4 +1,10 @@
 export type OperationType = 'expense' | 'income' | 'withdrawal';
+// Transient bank facts; the stage 1 stored Operation and JSON v1 stay unchanged.
+export type BankType = 'payment' | 'sbp_payment' | 'transfer' | 'incoming' | 'withdrawal' | 'debit';
+export const bankLabels: Record<BankType, string> = {
+  payment: 'Оплата', sbp_payment: 'Оплата СБП', transfer: 'Перевод',
+  incoming: 'Поступление', withdrawal: 'Снятие наличных', debit: 'Списание',
+};
 export const operationLabels: Record<OperationType, string> = {
   expense: 'Оплата', income: 'Поступление', withdrawal: 'Снятие наличных',
 };
@@ -26,6 +32,9 @@ export interface Draft {
   selected: boolean;
   allowDuplicate: boolean;
   warnings: string[];
+  bankType?: BankType;
+  feeAmount?: string;
+  accountKind?: 'card' | 'account';
 }
 
 export const containsSecret = (text: string) =>
@@ -54,7 +63,16 @@ export function validateDraft(draft: Draft): string[] {
   if (!draft.party.trim() || draft.party.trim().length > 160) errors.push('Проверьте получателя / отправителя');
   if (!/^\*\d{4}$/.test(draft.account)) errors.push('Маска должна иметь вид *1234');
   if (containsSecret(draft.party)) errors.push('Текст с кодом или паролем сохранять нельзя');
+  const blocked = intakeStorageBlock(draft);
+  if (blocked) errors.push(blocked);
   return errors;
+}
+
+export function intakeStorageBlock(draft: Draft): string | null {
+  if (draft.feeAmount !== undefined || (draft.bankType && !['payment', 'incoming', 'withdrawal'].includes(draft.bankType))) {
+    return 'Этот формат доступен для проверки. Сохранение без потери типа и комиссии будет включено во втором блоке';
+  }
+  return null;
 }
 
 export function toOperation(draft: Draft, existing?: Operation): Operation {
