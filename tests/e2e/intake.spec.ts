@@ -32,6 +32,7 @@ test('pasted text is parsed offline without any OCR resources or database writes
   const ocr: string[] = [];
   page.on('request', request => { if (/\/ocr\//.test(request.url())) ocr.push(request.url()); });
   await context.setOffline(true);
+  await page.getByRole('button',{name:'Вставить SMS',exact:true}).click();
   await page.getByLabel('Вставьте одно или несколько банковских SMS').fill(sample);
   await page.getByRole('button', { name: 'Разобрать текст SMS', exact: true }).click();
   await expect(page.locator('article.draft')).toHaveCount(1);
@@ -73,6 +74,7 @@ test('POST share navigation is intercepted offline; raw text is absent from URLs
 
 test('new bank format and separate fee can be explicitly deferred without inventing classification', async ({ page }) => {
   await page.goto('./');
+  await page.getByRole('button',{name:'Вставить SMS',exact:true}).click();
   await page.getByLabel('Вставьте одно или несколько банковских SMS').fill('Перевод 500р Комиссия 10р Счет*9012 Тест Баланс 1000р 12:00');
   await page.getByRole('button', { name: 'Разобрать текст SMS', exact: true }).click();
   const card = page.locator('article.draft');
@@ -138,6 +140,7 @@ test('clipboard denial preserves the ordinary paste-and-parse path', async ({ pa
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
     value: { readText: async () => { throw new DOMException('Denied', 'NotAllowedError'); } },
   }));
+  await page.getByRole('button',{name:'Вставить SMS',exact:true}).click();
   await page.getByRole('button', { name: 'Вставить из буфера' }).click();
   await expect(page.getByRole('alert')).toContainText('системную команду «Вставить»');
   await page.getByLabel('Вставьте одно или несколько банковских SMS').fill(sample);

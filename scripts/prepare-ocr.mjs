@@ -1,7 +1,6 @@
 import { mkdir, readdir, copyFile, access, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { deflateSync } from 'node:zlib';
 
 const require = createRequire(import.meta.url);
 const out = 'public/ocr';
@@ -35,39 +34,6 @@ for (const lang of ['rus', 'eng']) {
 }
 await writeFile('public/offline-assets.json', JSON.stringify(assets));
 
-// Small code-drawn app icons; no external fonts, images or generation services.
-function crc32(data) {
-  let c = 0xffffffff;
-  for (const byte of data) {
-    c ^= byte;
-    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ ((c & 1) ? 0xedb88320 : 0);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-function chunk(type, data) {
-  const name = Buffer.from(type), len = Buffer.alloc(4), crc = Buffer.alloc(4);
-  len.writeUInt32BE(data.length); crc.writeUInt32BE(crc32(Buffer.concat([name, data])));
-  return Buffer.concat([len, name, data, crc]);
-}
-await mkdir('public/icons', { recursive: true });
-for (const size of [192, 512]) {
-  const raw = Buffer.alloc((size * 4 + 1) * size);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const a = x / size, b = y / size;
-      const wallet = a > .22 && a < .78 && b > .31 && b < .69;
-      const clasp = a > .57 && a < .78 && b > .44 && b < .56;
-      const dot = (a - .65) ** 2 + (b - .50) ** 2 < .014 ** 2;
-      const color = dot ? [245,244,238] : clasp ? [21,61,54] : wallet ? [226,238,172] : [21,61,54];
-      const i = y * (size * 4 + 1) + 1 + x * 4;
-      raw.set([...color, 255], i);
-    }
-  }
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(size, 0); header.writeUInt32BE(size, 4); header[8] = 8; header[9] = 6;
-  await writeFile(`public/icons/icon-${size}.png`, Buffer.concat([
-    Buffer.from([137,80,78,71,13,10,26,10]), chunk('IHDR', header),
-    chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
-  ]));
-}
+// Brand icons are versioned source assets. Never redraw or overwrite them here.
+for (const name of ['logo.svg','icon-192.png','icon-512.png','maskable-192.png','maskable-512.png','apple-touch-icon-180.png']) await access(`public/icons/${name}`);
 console.log(`Local OCR assets ready (${assets.length} files).`);

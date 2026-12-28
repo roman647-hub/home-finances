@@ -7,5 +7,5 @@ export default defineConfig({
   use: { ...devices['Pixel 7'], baseURL: process.env.PWA_TEST_BASE || 'http://localhost:4173', acceptDownloads: true,
     launchOptions: { downloadsPath: join(tmpdir(), 'home-finances-playwright-downloads') },
   },
-  webServer: { command: process.env.PWA_TEST_SERVER_COMMAND || 'npm run preview -- --port 4173 --strictPort', port: 4173, reuseExistingServer: false },
+  webServer: { command: process.env.PWA_TEST_SERVER_COMMAND || 'node scripts/serve-test.mjs', port: 4173, reuseExistingServer: false },
 });

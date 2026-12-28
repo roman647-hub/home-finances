@@ -41,7 +41,7 @@ export function ReviewCard({draft,index,graph,action,onAction,allowUnknown,onAll
    <label className="checkbox duplicate-option"><input type="checkbox" checked={draft.allowDuplicate} onChange={e=>onPatch({allowDuplicate:e.target.checked})}/>Это отдельная операция, разрешить совпадение</label>
    <label className="checkbox"><input type="checkbox" checked={allowUnknown} onChange={e=>onAllowUnknown(e.target.checked)}/>Разрешаю сохранить с неопределенными признаками</label>
    <div className="actions"><button className="primary" disabled={!fact} onClick={onSave}>Сохранить эту операцию</button><button className="secondary" disabled={!fact} onClick={onDefer}>Отложить классификацию</button><button className="text-button" disabled={!fact} onClick={()=>setRuleEditor(true)}>Применить и запомнить</button></div>
-   {ruleEditor&&fact&&<RuleEditor value={newRule({...(fact.party?{party:fact.party}:{}),bankType:fact.bankType},structuredClone(effective))} example={fact} graph={graph} onSaved={rule=>{setRuleEditor(false);onAction(rule.action);onRulesSaved(rule.action);}} onCancel={()=>setRuleEditor(false)}/>}
+   {ruleEditor&&fact&&<RuleEditor value={resolution?.rule?{...structuredClone(resolution.rule),action:structuredClone(effective)}:newRule({...(fact.party?{party:fact.party}:{}),bankType:fact.bankType},structuredClone(effective))} example={fact} graph={graph} onSaved={rule=>{setRuleEditor(false);onAction(rule.action);onRulesSaved(rule.action);}} onCancel={()=>setRuleEditor(false)}/>}
   </>}
  </article>;
 }
