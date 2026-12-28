@@ -35,6 +35,8 @@ export interface Draft {
   bankType?: BankType;
   feeAmount?: string;
   accountKind?: 'card' | 'account';
+  deliveryId?: string;
+  inputSource?: 'manual' | 'text' | 'ocr' | 'share_text' | 'share_image';
 }
 
 export const containsSecret = (text: string) =>

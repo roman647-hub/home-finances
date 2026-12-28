@@ -9,7 +9,7 @@ function Thumbnail({ file, index }: { file: File; index: number }) {
 }
 
 export function IntakePanel({ locked, onText, onImages }: {
-  locked: boolean; onText: (text: string) => void; onImages: (files: File[]) => Promise<void>;
+  locked: boolean; onText: (text: string, deliveryId?: string) => void; onImages: (files: File[], deliveryId?: string) => Promise<void>;
 }) {
   const [text, setText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
@@ -43,7 +43,7 @@ export function IntakePanel({ locked, onText, onImages }: {
           setText(payload.text);
           setStatus('Текст получен. Завершите текущее действие и нажмите «Разобрать текст SMS».');
         } else {
-          latest.current.onText(payload.text); // direct parser path, never OCR
+          latest.current.onText(payload.text, id); // direct parser path, never OCR
           setStatus('Текст получен через «Поделиться» и разобран без OCR.');
         }
       } else setStatus('Изображения получены. Запустите распознавание для проверки.');
@@ -88,7 +88,7 @@ export function IntakePanel({ locked, onText, onImages }: {
       <p className="field-note">Если текст уже разобран, OCR этих изображений может дать те же операции. Запускайте его только для дополнительной проверки.</p>
       <div className="shared-thumbnails">{files.map((f, i) => <Thumbnail file={f} index={i} key={i} />)}</div>
       <div className="actions"><button className="primary" disabled={locked} onClick={async () => {
-        const batch = files; setFiles([]); await onImages(batch);
+        const batch = files; setFiles([]); await onImages(batch, shareId.current ?? undefined);
       }}>Распознать полученные изображения</button>
         <button className="secondary" disabled={locked} onClick={() => setFiles([])}>Убрать изображения</button></div>
     </div>}

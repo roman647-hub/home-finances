@@ -1,4 +1,4 @@
-import { containsSecret, emptyDraft, parseAmount, type BankType, type Draft } from './domain.ts';
+import { containsSecret, emptyDraft, parseAmount, validDate, type BankType, type Draft } from './domain.ts';
 
 const months = 'января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря';
 const prefix = '(?:Оплата\\s+СБП|Оплата|Перевод|Поступление|Снятие|Списание)';
@@ -58,6 +58,12 @@ export function parseNotifications(input: string): ParseResult {
       const block = candidate.replace(/\s+/g, ' ').trim();
       const draft = emptyDraft();
       draft.group = chunk.group;
+      const fullDate = chunk.group.match(new RegExp(`^(\\d{1,2})\\s+(${months})\\s+(\\d{4})(?:$|\\s+·)`, 'iu'));
+      if (fullDate) {
+        const month = months.split('|').indexOf(fullDate[2].toLocaleLowerCase('ru')) + 1;
+        const date = `${fullDate[3]}-${String(month).padStart(2,'0')}-${fullDate[1].padStart(2,'0')}`;
+        if (validDate(date)) draft.date = date;
+      }
       draft.bankType = bankType(match[2]);
       draft.type = draft.bankType === 'incoming' ? 'income' : draft.bankType === 'withdrawal' ? 'withdrawal' : 'expense';
       const amount = block.match(new RegExp(`^${prefix}\\s*${moneyToken}`, 'iu'));

@@ -1,7 +1,7 @@
 {
   "name": "home-finances",
   "private": true,
-  "version": "0.2.0-block1.2",
+  "version": "0.2.0-block2.1",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
@@ -9,12 +9,14 @@
     "prepare:publish": "node scripts/prepare-publish.mjs",
     "build": "npm run assets && node scripts/check-public.mjs && tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "test": "npm run test:domain && npm run test:storage",
+    "test": "npm run test:domain && npm run test:storage && npm run test:finance",
     "test:domain": "node --experimental-strip-types --test tests/domain.test.ts tests/ocr.test.ts tests/intake.test.ts tests/service-worker.test.ts",
     "test:storage": "node --experimental-strip-types --test tests/storage.test.ts",
     "test:ocr": "node --experimental-strip-types scripts/check-ocr.mjs",
     "test:e2e": "playwright test",
-    "build:share": "node scripts/build-share.mjs"
+    "build:share": "node scripts/build-share.mjs",
+    "test:finance": "node --experimental-strip-types --test tests/finance.test.ts",
+    "check:publication": "node scripts/check-publication.mjs"
   },
   "dependencies": {
     "dexie": "^4.0.11",

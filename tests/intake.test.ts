@@ -52,7 +52,11 @@ test('date groups never guess a full date; text size is bounded', () => {
   const result = parseNotifications(`${sms('Оплата')}\nпонедельник, 1 января 2024\n${sms('Снятие')}`);
   assert.equal(result.drafts[0].group, 'Дата не видна на скриншоте');
   assert.equal(result.drafts[1].group, '1 января 2024');
-  assert.ok(result.drafts.every(d => d.date === ''));
+  assert.equal(result.drafts[0].date, '');
+  assert.equal(result.drafts[1].date, '2024-01-01');
+  assert.equal(parseNotifications(`1 января\n${sms('Оплата')}`).drafts[0].date, '');
+  assert.equal(parseNotifications(`31 февраля 2026\n${sms('Оплата')}`).drafts[0].date, '');
+  assert.equal(parseNotifications(sms('Оплата')).drafts[0].date, '');
   assert.throws(() => parseNotifications('x'.repeat(MAX_TEXT + 1)));
 });
 
