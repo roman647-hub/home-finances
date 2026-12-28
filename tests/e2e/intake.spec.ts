@@ -35,7 +35,7 @@ test('pasted text is parsed offline without any OCR resources or database writes
   await page.getByLabel('Вставьте одно или несколько банковских SMS').fill(sample);
   await page.getByRole('button', { name: 'Разобрать текст SMS', exact: true }).click();
   await expect(page.locator('article.draft')).toHaveCount(1);
-  await expect(page.locator('article.draft').getByLabel('Сумма, ₽', { exact: true })).toHaveValue('125,50');
+  await expect(page.locator('article.draft .recognized-bank')).toContainText('125,50');
   await expect(page.locator('#sms-text')).toHaveValue('');
   expect(ocr).toEqual([]);
   await page.getByRole('button', { name: /^Операции/ }).click();
@@ -71,17 +71,19 @@ test('POST share navigation is intercepted offline; raw text is absent from URLs
   // The successful offline POST navigation proves interception, not Android registration.
 });
 
-test('new bank formats and fee remain review-only in block 1', async ({ page }) => {
+test('new bank format and separate fee can be explicitly deferred without inventing classification', async ({ page }) => {
   await page.goto('./');
   await page.getByLabel('Вставьте одно или несколько банковских SMS').fill('Перевод 500р Комиссия 10р Счет*9012 Тест Баланс 1000р 12:00');
   await page.getByRole('button', { name: 'Разобрать текст SMS', exact: true }).click();
   const card = page.locator('article.draft');
-  await expect(card.getByLabel('Комиссия, ₽')).toHaveValue('10');
+  await expect(card.locator('.recognized-bank')).toContainText('Комиссия 10 ₽');
   await card.getByLabel('Дата', { exact: true }).fill('2026-12-27');
-  await page.getByRole('button', { name: 'Сохранить выбранные' }).click();
-  await expect(page.getByRole('alert')).toContainText('втором блоке');
+  await card.getByRole('button', { name: 'Отложить классификацию', exact: true }).click();
+  await expect(page.locator('.message.success')).toContainText('Сохранено: 1');
   await page.getByRole('button', { name: /^Операции/ }).click();
-  await expect(page.getByText('Пока нет операций', { exact: true })).toBeVisible();
+  await expect(page.locator('article.operation')).toHaveCount(1);
+  await expect(page.locator('article.operation')).toContainText('Перевод');
+  await expect(page.locator('article.operation .allocation-summary')).toHaveCount(2);
 });
 
 test('shared images are accepted without silently invoking OCR or duplicating a text share', async ({ page }) => {
@@ -112,7 +114,7 @@ test('external share opens the app offline after its last page was closed', asyn
   await context.setOffline(true);
   await share(incoming, sample, action);
   await expect(incoming.locator('article.draft')).toHaveCount(1);
-  await expect(incoming.locator('article.draft').getByLabel('Сумма, ₽', { exact: true })).toHaveValue('125,50');
+  await expect(incoming.locator('article.draft .recognized-bank')).toContainText('125,50');
 });
 
 test('repeated share does not duplicate a reviewed saved operation', async ({ page }) => {
@@ -120,12 +122,12 @@ test('repeated share does not duplicate a reviewed saved operation', async ({ pa
   await share(page, sample);
   await expect(page.locator('article.draft')).toHaveCount(1);
   await page.locator('article.draft').getByLabel('Дата', { exact: true }).fill('2026-12-27');
-  await page.getByRole('button', { name: 'Сохранить выбранные' }).click();
+  await page.locator('article.draft').getByRole('button', { name: 'Отложить классификацию', exact: true }).click();
   await expect(page.locator('.message.success')).toContainText('Сохранено: 1');
   await share(page, sample);
   await expect(page.locator('article.draft')).toHaveCount(1);
   await page.locator('article.draft').getByLabel('Дата', { exact: true }).fill('2026-12-27');
-  await page.getByRole('button', { name: 'Сохранить выбранные' }).click();
+  await page.locator('article.draft').getByRole('button', { name: 'Отложить классификацию', exact: true }).click();
   await expect(page.locator('.message.success')).toContainText('Повторов пропущено: 1');
   await page.getByRole('button', { name: /^Операции/ }).click();
   await expect(page.locator('article.operation')).toHaveCount(1);
