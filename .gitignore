@@ -18,3 +18,6 @@ transaction_rules_v1.md
 local-data/
 *.personal.json
 Входящие/
+
+# Approved public brand icons are source assets.
+!public/icons/*.png
