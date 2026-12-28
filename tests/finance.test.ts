@@ -205,3 +205,13 @@ test('restore refuses the entire dependency set when an account identity conflic
  await saveDirectoryEntry({...account,accountMask:'*4567'},undefined,target);const before=await readGraph(target);const backup=decodeFinanceBackup(encodeFinanceBackup(await readGraph(source),[],'test'));const result=await restoreFinanceBackup(backup,false,target);
  assert(result.notices.some(n=>n.includes('частично')));assert.equal(result.saved,0);assert.deepEqual(await readGraph(target),before);
 });
+
+test('review queue counts facts once, separates pending classification and explicit unknown analytics',async()=>{
+ const {reviewQueue}=await import('../src/accounting/review.ts');const db=await database();
+ const a=fact();const pending=await intakeOperation(a,{deliveryId:'queue-pending',safeToAuto:false,manual:true,allowUnknown:true},db);
+ const b=fact();b.time='12:01';await intakeOperation(b,{deliveryId:'queue-analytics',safeToAuto:false,manual:true,action:{principal:[{amountMinor:5000,decision:expense},{amountMinor:7550,decision:expense}]}},db);
+ const graph=await readGraph(db);const incoming={...draft(),id:'unsaved-draft'};
+ const queue=reviewQueue(graph,[incoming],{});assert.equal(queue.classification.length,1);assert.equal(queue.analytics.length,1);assert.equal(queue.total,3);
+ const repeated=reviewQueue(graph,[incoming],{[incoming.id]:{status:'saved',operationId:pending.operationId,reasons:[]}});assert.equal(repeated.intake.length,0);assert.equal(repeated.total,2);
+ const cancelled=reviewQueue(graph,[incoming],{[incoming.id]:{status:'cancelled',reasons:[]}});assert.equal(cancelled.total,2);
+});

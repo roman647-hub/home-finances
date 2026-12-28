@@ -13,6 +13,8 @@ import { IntakePanel } from './IntakePanel';
 import { parseNotifications } from './parser';
 import { cancelOCR, recognize, warmupOCR } from './ocr';
 import { checkOfflineCache, registerPWA } from './pwa';
+import { reviewQueue } from './accounting/review';
+import { UIIcon } from './UIIcon';
 import { version } from '../package.json';
 
 type Tab = 'scan' | 'operations' | 'rules' | 'storage';
@@ -20,7 +22,10 @@ type InstallEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{
 const messageOf = (error: unknown) => error instanceof Error ? error.message : 'Не удалось выполнить действие';
 
 export default function App() {
+  const [keyboard,setKeyboard]=useState(false);
   const [tab, setTab] = useState<Tab>('scan');
+  const [scanView,setScanView]=useState<'home'|'review'>('home');
+  const [operationFilter,setOperationFilter]=useState('all');
   const [editRequested,setEditRequested]=useState<string|null>(null);
   const [graph, setGraph] = useState<FinanceGraph>(emptyGraph);
   const operations = graph.bankOperations;
@@ -107,6 +112,7 @@ export default function App() {
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
+  useEffect(()=>{const viewport=window.visualViewport;const update=()=>setKeyboard(!!viewport&&window.innerHeight-viewport.height>150&&document.activeElement?.matches('input,textarea,select')===true);viewport?.addEventListener('resize',update);document.addEventListener('focusin',update);document.addEventListener('focusout',update);return()=>{viewport?.removeEventListener('resize',update);document.removeEventListener('focusin',update);document.removeEventListener('focusout',update);};},[]);
   function feedback() { setNotice(''); setError(''); }
   function patchDraft(id: string, patch: Partial<Draft>) {
     setDrafts(rows => rows.map(d => d.id === id ? { ...d, ...patch } : d));
@@ -128,13 +134,14 @@ export default function App() {
   function intakeDrafts(items: Draft[], source: InputSource, deliveryId: string = crypto.randomUUID()) {
     return items.map((d,i)=>({...d,inputSource:source as Draft['inputSource'],deliveryId:`${deliveryId}:${i}`}));
   }
+  function addManual(){setDrafts(rows=>[...rows,{...emptyDraft(),inputSource:'manual'}]);setScanView('review');setTab('scan');}
   function parseText(text: string, deliveryId?: string) {
     if (drafts.length && !window.confirm('Заменить текущие результаты разбором текста SMS? Сохраненные операции останутся в базе.')) return;
     feedback();
     try {
       const parsed = parseNotifications(text);
       const items = intakeDrafts(parsed.drafts,deliveryId?'share_text':'text',deliveryId);
-      setActions({});setUnknowns({});setReviewed({});setResults({});setDrafts(items); setScanned(true);
+      setActions({});setUnknowns({});setReviewed({});setResults({});setDrafts(items); setScanned(true);setScanView('review');setTab('scan');
       setNotice(`Без OCR. Найдено операций: ${items.length}. Однозначные полные операции с правилом сохраняются автоматически.${parsed.skippedSecrets ? ' Сообщения с кодами исключены.' : ''}${parsed.skippedNonOperations ? ' Неоперационные сообщения исключены.' : ''}`);
       void applyAutomatic(items);
     } catch { setError('Не удалось разобрать ввод. Вставьте только банковские SMS, не более 32 000 символов.'); }
@@ -159,7 +166,7 @@ export default function App() {
       const parsed = parseNotifications(text);
       const imageItems = intakeDrafts(parsed.drafts,deliveryId?'share_image':'ocr',`${batchId}:image:${i}`);
       collected.push(...imageItems.map(d => sources.length > 1 ? { ...d, group: `Изображение ${i + 1} · ${d.group}` } : d));
-      setDrafts([...collected]); setScanned(true);
+      setDrafts([...collected]); setScanned(true);setScanView('review');setTab('scan');
       if (parsed.drafts.length) {
         setNotice(`Найдено операций: ${parsed.drafts.length}. Проверьте каждую и укажите дату.${parsed.skippedSecrets ? ' Сообщения с кодами исключены.' : ''}`);
       } else {
@@ -239,29 +246,16 @@ export default function App() {
     finally { setWorking(false); }
   }
   const locked = busy || working || checking || boot !== 'ready' || !storageAvailable;
+  const queue=reviewQueue(graph,drafts,results);
   const groups = [...new Set(drafts.map(d => d.group))];
 
   return <div className="app">
-    <header className="header">
-      <a className="brand" href="#" onClick={e => { e.preventDefault(); setTab('scan'); }} aria-label="Домашние финансы — начало">
-        <span className="brand-icon" aria-hidden="true">₽</span><span>домашние<span className="brand-small">финансы</span></span>
-      </a>
-      <span className="local-badge"><span />{online ? 'На устройстве' : 'Без интернета'} · {version}</span>
+    <header className="header compact-header"><div className="header-top">
+      <a className="brand" href="#" onClick={e=>{e.preventDefault();setTab('scan');setScanView('home');}} aria-label="Домашние финансы — начало"><img src={`${import.meta.env.BASE_URL}icons/logo.svg`} alt="" width="48" height="48"/><span>Домашние финансы<small>powered by Romanenkov N.</small></span></a>
+      <button className="settings-button" aria-label="Настройки" onClick={()=>setTab('storage')}><UIIcon name="settings"/></button></div>
+      <div className="header-meta"><span>PWA · {version}</span><span>{online?'Локально':'Без интернета'}</span></div>
     </header>
-
     <main>
-      <div className="intro"><span className="eyebrow">ЛИЧНОЕ • ЛОКАЛЬНОЕ</span>
-        <h1>{tab === 'scan' ? 'Из уведомлений —\nв порядок.' : tab === 'operations' ? 'Ваши операции.' : tab === 'rules' ? 'Ваши правила.' : 'Все остается\nу вас.'}</h1>
-        <p>{tab === 'scan' ? 'Вставьте текст SMS или загрузите скриншот. Проверьте результат и сохраните нужные операции.'
-          : tab === 'operations' ? 'Подтвержденные записи хранятся в этом браузере на этом устройстве.'
-          : tab === 'rules' ? 'Классификация под вашим контролем. Правила применяются к следующим операциям.' : 'Автономная работа и резервная копия вашей базы.'}</p>
-      </div>
-
-      <nav className="tabs" aria-label="Разделы">
-        {([['scan', 'Распознавание'], ['operations', 'Операции'], ['rules', 'Правила'], ['storage', 'Хранение']] as const).map(([id, title]) =>
-          <button key={id} disabled={boot !== 'ready'} className={tab === id ? 'active' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => { setEditRequested(null);setTab(id); feedback(); }}>{title}{id === 'operations' && <span className="count">{operations.length}</span>}</button>)}
-      </nav>
-
       {updateAvailable && <div className="update-banner" role="status"><div><strong>Доступна новая версия</strong><p>Обновите приложение, чтобы применить исправления. Сохраненные операции останутся в базе.</p></div><button className="primary" disabled={locked} onClick={activateUpdate}>Обновить приложение</button></div>}
       {notice && <div className="message success" role="status">{notice}</div>}
       {error && <div className="message error" role="alert">{error}</div>}
@@ -270,13 +264,12 @@ export default function App() {
       {boot === 'migration' && inspection && <MigrationGate inspection={inspection} onMigrate={finishMigration} onProblem={setError}/>}
       {boot === 'error' && <section className="panel"><p>База не изменена. Сохраните имеющиеся копии; очистка данных не требуется.</p><button className="secondary" onClick={()=>location.reload()}>Повторить проверку</button></section>}
       {boot === 'ready' && legacyPending.length>0 && <p className="warning">Есть изменения из старого клиента: {legacyPending.length}. Проверьте раздел «Хранение»; текущий учет не изменен.</p>}
-      {boot === 'ready' && tab === 'scan' && <>
-        <IntakePanel locked={locked} onText={parseText} onImages={async (files, deliveryId) => {
+      {boot === 'ready' && <div hidden={tab!=='scan'}>
+        <IntakePanel locked={locked} collapsed={scanView==='review'} onManual={addManual} onSelectImage={()=>fileInput.current?.click()} onText={parseText} onImages={async (files, deliveryId) => {
           if (drafts.length && !window.confirm('Заменить несохраненные результаты распознаванием изображений?')) return;
           setDrafts([]); await startOCR(files, deliveryId);
-        }} />
-        <section className="panel upload-panel">
-          <div className="section-heading"><h2>Скриншот SMS</h2><span className="step">01 / ЗАГРУЗКА</span></div>
+        }}>
+        <div className="upload-panel">
           <input ref={fileInput} id="screenshot" className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" disabled={locked}
             onChange={e => {
               const next = e.target.files?.[0]; e.target.value = ''; if (!next) return;
@@ -286,9 +279,7 @@ export default function App() {
               if (drafts.length && !window.confirm('Заменить текущий скриншот и несохраненные результаты?')) return;
               setFile(next); setDrafts([]); setScanned(false);
             }} />
-          {!preview ? <button className="upload-zone" onClick={() => fileInput.current?.click()} disabled={locked}>
-            <span className="upload-icon" aria-hidden="true">↗</span><strong>Выбрать скриншот</strong><span>Из галереи · PNG, JPG, WebP</span>
-          </button> : <div className="preview-layout">
+          {!preview ? <p className="field-note">Выберите PNG, JPG или WebP, до 20 МБ.</p> : <div className="preview-layout">
             <img className="preview" src={preview} alt="Выбранный скриншот SMS для проверки" />
             <div className="preview-info"><strong>Скриншот выбран</strong><p>Несколько SMS на одном изображении — можно. Обрезанные сообщения потребуют проверки.</p>
               <button className="text-button" onClick={() => fileInput.current?.click()} disabled={locked}>Выбрать другой</button>
@@ -301,10 +292,19 @@ export default function App() {
               void startOCR();
             }}>Распознать на устройстве <span aria-hidden="true">→</span></button>}
           <p className="privacy-note"><span aria-hidden="true">◈</span> Изображение не отправляется в интернет и не сохраняется в базе.</p>
+        </div></IntakePanel>
+        <section className="panel review-overview" hidden={scanView!=='home'}><h2>Требуют проверки {queue.total>0&&<span className="count">{queue.total}</span>}</h2>
+         {!queue.total?<p className="field-note">Нет операций на проверке</p>:<div className="review-links">
+          {queue.intake.length>0&&<button className="text-button" onClick={()=>setScanView('review')}>Результаты приема <strong>{queue.intake.length}</strong><span aria-hidden="true">›</span></button>}
+          {queue.classification.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('pending');setEditRequested(null);setTab('operations');}}>Ожидают классификации <strong>{queue.classification.length}</strong><span aria-hidden="true">›</span></button>}
+          {queue.analytics.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('analytics');setEditRequested(null);setTab('operations');}}>Неполная аналитика <strong>{queue.analytics.length}</strong><span aria-hidden="true">›</span></button>}
+         </div>}
+         {drafts.length>0&&<button className="text-button" onClick={()=>setScanView('review')}>Последний результат приема</button>}
         </section>
-
-        <section className="results">
-          <div className="section-heading"><h2>Проверка операций {drafts.length > 0 && <span className="count">{drafts.length}</span>}</h2><span className="step">02 / ПРОВЕРКА</span></div>
+        <section className="results" hidden={scanView!=='review'}>
+          <button className="text-button" onClick={()=>setScanView('home')}>← Добавить операции</button>
+          {busy&&<div role="status">{ocrStatus} · {progress}% <button className="text-button" onClick={stopOCR}>Отменить</button></div>}
+          <div className="section-heading"><h2>Проверка операций {drafts.length > 0 && <span className="count">{drafts.length}</span>}</h2></div>
           {drafts.length === 0 && <div className="empty"><span aria-hidden="true">≋</span><h3>{scanned ? 'Не удалось выделить операции' : 'Здесь появятся операции'}</h3><p>После распознавания проверьте сумму, получателя, карту и дату. Полные однозначные операции с подтвержденным правилом сохраняются автоматически; остальные требуют проверки.</p></div>}
           <fieldset disabled={locked} className="plain-fieldset">
             {groups.map(group => <section key={group} className="draft-group">
@@ -319,17 +319,17 @@ export default function App() {
                 onRulesSaved={action=>{void reload();void saveDrafts([draft],false,action);}} result={results[draft.id]} onUndo={()=>void undoDraft(draft)} onEdit={id=>{setEditRequested(id);setTab('operations');}}/>)}
             </section>)}
           </fieldset>
-          <button className="text-button add-manual" disabled={locked} onClick={() => { setDrafts(rows => [...rows, {...emptyDraft(),inputSource:'manual'}]); }}>+ Добавить вручную</button>
+          <button className="text-button add-manual" disabled={locked} onClick={addManual}>+ Добавить вручную</button>
           {drafts.length > 0 && <button className="secondary" disabled={locked} onClick={()=>void applyAutomatic(drafts)}>Проверить и применить правила</button>}
           {drafts.length > 0 && <div className="save-bar"><span>Выбрано: {drafts.filter(d => d.selected).length}</span><button className="primary" disabled={locked || !storageAvailable} onClick={()=>void saveDrafts()}>{working ? 'Сохраняем…' : 'Сохранить выбранные'}</button></div>}
         </section>
-      </>}
+      </div>}
 
-      {boot === 'ready' && tab === 'operations' && <OperationList initialEditId={editRequested} graph={graph} onChanged={reload} onAdd={()=>setTab('scan')}/>}
+      {boot === 'ready' && tab === 'operations' && <OperationList key={`${editRequested??'list'}:${operationFilter}`} initialFilter={operationFilter} initialEditId={editRequested} graph={graph} onChanged={reload} onAdd={()=>{setTab('scan');setScanView('home');}}/>}
       {boot === 'ready' && tab === 'rules' && <RulesPanel graph={graph} onChanged={reload}/>}
 
       {boot === 'ready' && tab === 'storage' && <div className="storage-grid">
-        <section className="panel"><span className="eyebrow">АВТОНОМНЫЙ РЕЖИМ</span><h2>Готовность к работе</h2>
+        <section className="panel"><h2>Настройки и хранение</h2><h3>Готовность к работе</h3>
           <div className="status-row"><span>Файлы приложения и OCR</span><strong>{cached ? 'Сохранены' : 'Нужна проверка'}</strong></div>
           <div className="status-row"><span>Проверка запуска OCR</span><strong>{ocrReady ? 'Выполнена' : 'Не выполнена'}</strong></div>
           <p className="muted">После проверки закройте приложение, включите режим полета и снова откройте его с главного экрана.</p>
@@ -343,9 +343,9 @@ export default function App() {
           <p className="muted">Запрос уменьшает риск автоматической очистки. Удаление данных браузера все равно удалит базу.</p>
           <button className="secondary full" onClick={requestPersistence} disabled={locked || persistent === true}>Запросить постоянное хранилище</button>
         </section>
-        <BackupPanel graph={graph} legacyPending={legacyPending} onChanged={reload} onReviewLegacy={op=>{const d=fromOperation(op);d.id=crypto.randomUUID();d.group='Сверка старого клиента';d.inputSource='manual';setDrafts(rows=>[...rows,d]);setTab('scan');}}/>
+        <BackupPanel graph={graph} legacyPending={legacyPending} onChanged={reload} onReviewLegacy={op=>{const d=fromOperation(op);d.id=crypto.randomUUID();d.group='Сверка старого клиента';d.inputSource='manual';setDrafts(rows=>[...rows,d]);setScanView('review');setTab('scan');}}/>
       </div>}
-      <footer><span className="footer-mark" aria-hidden="true">◈</span> Без аккаунта. Без облака. Под вашим контролем.<span className="version">Прототип · {version}</span></footer>
     </main>
+    <nav className="bottom-nav" hidden={keyboard} aria-label="Разделы">{([['scan','Ввод'],['operations','Операции'],['rules','Правила'],['storage','Еще']] as const).map(([id,title])=><button key={id} disabled={boot!=='ready'} aria-current={tab===id?'page':undefined} onClick={()=>{setEditRequested(null);setOperationFilter('all');if(id==='scan')setScanView('home');setTab(id);feedback();}}><UIIcon name={id}/><span>{title}</span></button>)}</nav>
   </div>;
 }

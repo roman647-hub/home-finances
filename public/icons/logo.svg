@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Romanenkov Finance">
+  <rect width="512" height="512" rx="112" fill="#153E35"/>
+  <g fill="none" stroke="#DFEBBD" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M174 365V145H270C365 145 365 263 270 263H174"/>
+    <path d="M251 263L349 365"/>
+    <path d="M137 309H251"/>
+  </g>
+</svg>

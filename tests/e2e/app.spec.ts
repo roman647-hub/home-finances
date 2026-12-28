@@ -30,7 +30,7 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
   await page.reload();
   await page.getByRole('button', { name: /^Операции/ }).click();
   await expect(page.getByRole('heading', { name: 'Тестовый магазин', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Хранение', exact: true }).click();
+  await page.getByRole('button', { name: 'Еще', exact: true }).click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Скачать копию' }).click();
   const backup = await download;
@@ -47,7 +47,7 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
   await page.getByRole('button', { name: 'Удалить', exact: true }).click();
   await page.getByRole('button', { name: 'Да, удалить', exact: true }).click();
   await expect(page.getByText('Пока нет операций', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Хранение', exact: true }).click();
+  await page.getByRole('button', { name: 'Еще', exact: true }).click();
   await page.locator('.file-button input').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: backupBuffer });
   await page.getByLabel('Явно восстановить ранее удаленные записи из этой копии').check();
   await page.getByRole('button', { name: 'Подтвердить восстановление', exact: true }).click();
@@ -68,12 +68,13 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
 test('local screenshot OCR works after disconnecting the browser', async ({ page, context }) => {
   test.skip(!process.env.OCR_SCREENSHOT, 'Set OCR_SCREENSHOT to a local screenshot path');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Хранение', exact: true }).click();
+  await page.getByRole('button', { name: 'Еще', exact: true }).click();
   await expect(page.getByText('Сохранены', { exact: true })).toBeVisible({ timeout: 120_000 });
   await page.getByRole('button', { name: 'Проверить автономную готовность' }).click();
   await expect(page.getByText('Выполнена', { exact: true })).toBeVisible({ timeout: 120_000 });
   await context.setOffline(true);
   await page.reload();
+  await page.getByRole('button',{name:'Выбрать скриншот',exact:false}).click();
   await page.locator('#screenshot').setInputFiles(process.env.OCR_SCREENSHOT!);
   await page.getByRole('button', { name: /Распознать на устройстве/ }).click();
   if (process.env.OCR_EXPECTED_COUNT) {

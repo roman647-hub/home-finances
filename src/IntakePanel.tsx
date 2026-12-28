@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { acknowledgeShare, receiveSharedInput } from './share-client';
 import { MAX_TEXT, SHARE_TTL, validateImages, type SharedPayload } from './share-intake';
 
@@ -8,9 +8,13 @@ function Thumbnail({ file, index }: { file: File; index: number }) {
   return <img src={url} alt={`Полученное изображение ${index + 1}`} />;
 }
 
-export function IntakePanel({ locked, onText, onImages }: {
+export function IntakePanel({ locked, onText, onImages, onManual, onSelectImage, children, collapsed=false }: {
   locked: boolean; onText: (text: string, deliveryId?: string) => void; onImages: (files: File[], deliveryId?: string) => Promise<void>;
+  onManual:()=>void;onSelectImage:()=>void;children:ReactNode;collapsed?:boolean;
 }) {
+  const [mode,setMode]=useState<'text'|'image'|null>(null);
+  const textInput=useRef<HTMLTextAreaElement>(null);
+  const pendingText=useRef<{text:string;id:string}|null>(null);
   const [text, setText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [status, setStatus] = useState('');
@@ -40,7 +44,7 @@ export function IntakePanel({ locked, onText, onImages }: {
       setFiles(payload.files);
       if (payload.text.trim()) {
         if (latest.current.locked) {
-          setText(payload.text);
+          pendingText.current={text:payload.text,id};
           setStatus('Текст получен. Завершите текущее действие и нажмите «Разобрать текст SMS».');
         } else {
           latest.current.onText(payload.text, id); // direct parser path, never OCR
@@ -52,6 +56,9 @@ export function IntakePanel({ locked, onText, onImages }: {
     return () => { active = false; };
     // The intake is applied once; later form edits must not replay the delivery.
   }, []);
+
+  useEffect(()=>{if(!locked&&pendingText.current){const pending=pendingText.current;pendingText.current=null;onText(pending.text,pending.id);setStatus('Текст получен через «Поделиться» и разобран без OCR.');}},[locked,onText]);
+  useEffect(()=>{if(mode==='text'&&!collapsed)textInput.current?.focus();},[mode,collapsed]);
 
   useEffect(() => {
     if (!files.length) return;
@@ -68,19 +75,24 @@ export function IntakePanel({ locked, onText, onImages }: {
       setText(value);
     } catch { setProblem('Чтение буфера недоступно. Нажмите на поле и выберите системную команду «Вставить».'); }
   }
-  return <section className="panel text-intake" aria-labelledby="text-intake-heading">
-    <div className="section-heading"><h2 id="text-intake-heading">Текст SMS</h2><span className="step">БЕЗ OCR</span></div>
+  return <section className={`panel text-intake ${collapsed?'intake-collapsed':''}`} aria-labelledby="text-intake-heading" hidden={collapsed&&!status&&!problem&&!files.length}>
+    <div hidden={collapsed}>
+    <h2 id="text-intake-heading">Добавить операции</h2>
+    <div className="intake-actions"><button className="primary" disabled={locked} onClick={()=>{setMode('text');textInput.current?.focus();}}>Вставить SMS</button><button className="secondary" disabled={locked} onClick={()=>{setMode('image');onSelectImage();}}>Выбрать скриншот <span aria-hidden="true">›</span></button><button className="secondary" disabled={locked} onClick={onManual}>+ Добавить вручную</button></div>
+    <p className="field-note">SMS также можно передать через «Поделиться».</p>
+    <div hidden={mode!=='text'} className="inline-intake">
     <label htmlFor="sms-text">Вставьте одно или несколько банковских SMS</label>
-    <textarea id="sms-text" value={text} maxLength={MAX_TEXT} rows={5} disabled={locked}
+    <textarea ref={textInput} id="sms-text" value={text} maxLength={MAX_TEXT} rows={4} disabled={locked}
       autoComplete="off" spellCheck={false} onChange={e => setText(e.target.value)} />
     <div className="actions">
       <button className="primary" disabled={locked || !text.trim()} onClick={() => {
         const value = text; setText(''); setStatus(''); setProblem(''); onText(value);
       }}>Разобрать текст SMS</button>
       <button className="secondary" disabled={locked} onClick={paste}>Вставить из буфера</button>
-      {text && <button className="text-button" disabled={locked} onClick={() => setText('')}>Очистить текст</button>}
+      <button className="text-button" disabled={locked} onClick={() => {setText('');setMode(null);}}>Отмена</button>
+    </div></div>
+    <div hidden={mode!=='image'} className="inline-intake">{children}</div>
     </div>
-    <p className="field-note">Текст разбирается на устройстве. Дату подтвердите при проверке. Исходный текст не сохраняется в базе.</p>
     {status && <p role="status" className="field-note">{status}</p>}
     {problem && <p role="alert" className="warning">{problem}</p>}
     {files.length > 0 && <div className="shared-images">

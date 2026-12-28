@@ -1,42 +1,60 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { bankLabels, parseAmount, money } from '../domain';
-import { bankDirection, stamp, type ClassificationRule, type DirectoryEntry, type FinanceGraph, type RuleConditions, type RuleAction, type BankOperation } from '../accounting/model';
-import { actionForRule, applyAction, matchesRule, ruleOverlaps, validateRule } from './rules';
-import { ActionFields, AllocationSummary } from './DecisionFields';
+import { bankDirection, stamp, type ClassificationRule, type DirectoryEntry, type FinanceGraph, type RuleConditions, type RuleAction, type BankOperation, type Decision } from '../accounting/model';
+import { actionForRule, applyAction, matchesRule, ruleOverlaps, validateRule, rulePriority, stableJSON } from './rules';
+import { ActionFields, AllocationSummary, DecisionFields } from './DecisionFields';
 import { saveRule, deleteRule, saveDirectoryEntry, deleteDirectoryEntry } from '../storage/finance-service';
 import { decodeDirectoryImport, directoryImportPreview, importDirectory } from '../backup/directory';
 
 export function newRule(conditions:RuleConditions={},action:RuleAction={principal:[{amountMinor:null,decision:{}}]}):ClassificationRule{
- const now=new Date().toISOString();return{id:crypto.randomUUID(),version:1,name:'',enabled:true,confirmed:false,conditions,action,createdAt:now,updatedAt:now};
+ const now=new Date().toISOString();return{id:crypto.randomUUID(),version:1,name:conditions.party??'',enabled:true,confirmed:false,conditions,action,createdAt:now,updatedAt:now};
 }
 export function RuleEditor({value,graph,onSaved,onCancel,example}:{value:ClassificationRule;graph:FinanceGraph;onSaved:(rule:ClassificationRule)=>void;onCancel:()=>void;example?:BankOperation}){
- const [r,setRule]=useState(()=>structuredClone(value)),[error,setError]=useState(''),[busy,setBusy]=useState(false),[previewed,setPreviewed]=useState(false),[amountText,setAmountText]=useState(value.conditions.amountMinor?(value.conditions.amountMinor/100).toFixed(2):'');
- const patch=(p:Partial<ClassificationRule>)=>{setRule(v=>({...v,...p}));setPreviewed(false);};
- const condition=(key:keyof RuleConditions,value:unknown)=>{const c={...r.conditions};if(value===''||value===undefined)delete c[key];else(c as Record<string,unknown>)[key]=value;patch({conditions:c});};
- const overlaps=graph.rules.filter(other=>other.id!==r.id&&other.enabled&&ruleOverlaps(r,other));
- const sample:BankOperation=example??{...stamp('synthetic-preview'),date:'2026-01-15',time:'12:00',bankType:r.conditions.bankType??'payment',amountMinor:r.conditions.amountMinor??10000,currency:'RUB',party:r.conditions.party??'Синтетический пример',accountMask:r.conditions.accountMask??'*9012',accountKind:r.conditions.accountKind??'card',feeMinor:r.action.fee?100:null,direction:bankDirection(r.conditions.bankType??'payment'),quality:'reviewed',inputSource:'manual',autoSaved:false};
+ const editorRef=useRef<HTMLElement>(null);
+ useEffect(()=>{editorRef.current?.scrollIntoView({block:'start'});},[]);
+ const [exists]=useState(()=>graph.rules.some(v=>v.id===value.id));
+ const [r,setRule]=useState(()=>{const next=structuredClone(value);if(!exists&&!next.name)next.name=next.conditions.party??'';if(!exists&&example&&['payment','sbp_payment'].includes(example.bankType)&&next.action.principal.length===1&&!next.action.principal[0].decision.economicType)next.action.principal[0].decision.economicType='expense';return next;});
+ const [autoName,setAutoName]=useState(!exists&&(!value.name||value.name===value.conditions.party));
+ const [error,setError]=useState(''),[busy,setBusy]=useState(false),[showConflict,setShowConflict]=useState(false),[asDraft,setAsDraft]=useState(exists&&!value.confirmed);
+ const [amountText,setAmountText]=useState(value.conditions.amountMinor?(value.conditions.amountMinor/100).toFixed(2):'');
+ const [advanced,setAdvanced]=useState(false);
+ const patch=(p:Partial<ClassificationRule>)=>{setRule(v=>({...v,...p}));setShowConflict(false);setError('');};
+ const condition=(key:keyof RuleConditions,value:unknown)=>{const c={...r.conditions};if(value===''||value===undefined)delete c[key];else(c as Record<string,unknown>)[key]=value;patch({conditions:c,...(key==='party'&&autoName?{name:String(value??'')}: {})});};
+ const overlaps=graph.rules.filter(other=>other.id!==r.id&&other.enabled&&other.confirmed&&ruleOverlaps(r,other));
+ const conflicts=overlaps.filter(other=>rulePriority(r)===rulePriority(other)&&stableJSON(actionForRule(r.action))!==stableJSON(actionForRule(other.action)));
+ const entry=graph.localDirectory.find(d=>d.id===r.conditions.accountId);
+ const sample:BankOperation=example??{...stamp('synthetic-preview'),date:'2026-01-15',time:'12:00',bankType:r.conditions.bankType??'payment',amountMinor:r.conditions.amountMinor??10000,currency:'RUB',party:r.conditions.party??'Синтетический пример',accountMask:r.conditions.accountMask??entry?.accountMask??'*9012',accountKind:r.conditions.accountKind??entry?.accountKind??'card',feeMinor:r.action.fee?100:null,direction:bankDirection(r.conditions.bankType??'payment'),quality:'reviewed',inputSource:'manual',autoSaved:false};
  const bundle=applyAction(sample,r.action,r);
  const errors=validateRule({...r,action:actionForRule(r.action)},graph.localDirectory);
- return <section className="panel rule-editor"><h3>{graph.rules.some(v=>v.id===r.id)?'Изменить правило':'Новое правило'}</h3><fieldset className="plain-fieldset" disabled={busy}>
-  <label>Название правила<input maxLength={160} value={r.name} onChange={e=>patch({name:e.target.value})}/></label>
-  <h4>Условия · все указанные должны совпасть</h4><div className="fields">
-  <label>Контрагент точно<input maxLength={160} value={r.conditions.party??''} onChange={e=>condition('party',e.target.value)}/></label>
-  <label>Банковский тип<select aria-label="Банковский тип" value={r.conditions.bankType??''} onChange={e=>condition('bankType',e.target.value)}><option value="">Любой</option>{Object.entries(bankLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
-  <label>Точная сумма, ₽<input inputMode="decimal" value={amountText} onChange={e=>{setAmountText(e.target.value);condition('amountMinor',e.target.value?parseAmount(e.target.value)??0:undefined);}}/></label>
-  <label>Локальный счет / карта<select aria-label="Локальный счет / карта" value={r.conditions.accountId??''} onChange={e=>condition('accountId',e.target.value)}><option value="">Не ограничивать</option>{graph.localDirectory.filter(d=>d.kind==='account'&&d.enabled&&d.confirmed).map(d=><option key={d.id} value={d.id}>{d.label} · {d.accountMask}</option>)}</select></label>
-  <label>Маска точно<input maxLength={5} value={r.conditions.accountMask??''} placeholder="*1234" onChange={e=>condition('accountMask',e.target.value)}/></label>
-  <label>Вид маски<select aria-label="Вид маски" value={r.conditions.accountKind??''} onChange={e=>condition('accountKind',e.target.value)}><option value="">Не ограничивать</option><option value="card">Карта</option><option value="account">Счет</option><option value="unknown">Не определен</option></select></label>
-  </div><h4>Действие</h4><p className="field-note">«Нужно уточнить» оставляет вопрос при обработке. «Не определено» — ваше явное решение; повторного вопроса не будет.</p>
-  <ActionFields action={r.action} directory={graph.localDirectory} direction={bankDirection(r.conditions.bankType??'transfer')} allowSplit onChange={action=>patch({action})}/>
-  <label className="checkbox"><input type="checkbox" checked={!!r.action.fee} onChange={e=>{const action={...r.action};if(e.target.checked)action.fee={};else delete action.fee;patch({action});}}/>Задать действие для комиссии</label>
-  <label className="checkbox"><input type="checkbox" checked={r.enabled} onChange={e=>patch({enabled:e.target.checked})}/>Правило включено</label>
-  <label className="checkbox"><input type="checkbox" checked={r.confirmed} onChange={e=>patch({confirmed:e.target.checked})}/>Подтверждаю применение правила к следующим операциям</label>
-  {overlaps.length>0&&<p className="warning">Пересекается с правилами: {overlaps.map(r=>r.name).join(', ')}. При противоречии одинакового приоритета автосохранение остановится.</p>}
-  <button type="button" className="secondary" onClick={()=>setPreviewed(true)}>Проверить действие перед сохранением</button>
-  {previewed&&<div className="rule-preview"><h4>{example?'Результат на текущей операции':'Результат на синтетическом примере'} · {money(sample.amountMinor)}</h4><p>{matchesRule(r,sample,graph.localDirectory)?'Условия совпадают с примером.':'Условия не совпадают с примером; проверьте выбранные ограничения.'}</p>{bundle.allocations.map(a=><AllocationSummary key={a.id} part={a}/>)}{[...errors,...bundle.errors,...bundle.missing].length>0&&<p className="warning">{[...new Set([...errors,...bundle.errors,...bundle.missing])].join(' · ')}</p>}</div>}
+ const single=r.action.principal.length===1;
+ const extra=[r.conditions.amountMinor!==undefined?`Ровно ${money(r.conditions.amountMinor)}`:'',r.conditions.accountMask??'',entry?.label??'',r.conditions.accountKind?({card:'Карта',account:'Счет',unknown:'Вид не определен'}[r.conditions.accountKind]):''].filter(Boolean);
+ const decision=(next:Decision)=>patch({action:{...r.action,principal:r.action.principal.map((p,i)=>i===0?{...p,decision:next}:p)}});
+ async function save(allowConflict=false){
+  setError('');if(errors.length){setError(errors.join(' · '));setAdvanced(true);return;}
+  if(!asDraft&&r.enabled&&conflicts.length&&!allowConflict){setShowConflict(true);return;}
+  setBusy(true);try{const saved=await saveRule({...r,confirmed:!asDraft,action:actionForRule(r.action)},exists?r.version:undefined);onSaved({...saved,action:r.action});}catch(e){setError((e as Error).message);}finally{setBusy(false);}
+ }
+ return <section ref={editorRef} className="panel rule-editor compact-rule"><div className="rule-heading"><button type="button" className="text-button" aria-label="Закрыть редактор правила" onClick={onCancel}>←</button><h3>{exists?'Изменить правило':'Новое правило'}</h3></div><fieldset className="plain-fieldset" disabled={busy}>
+  <div className="recipient-card"><label className="visually-hidden" htmlFor={`party-${r.id}`}>Получатель</label><input id={`party-${r.id}`} maxLength={160} value={r.conditions.party??''} placeholder="Любой контрагент" onChange={e=>condition('party',e.target.value)}/><div className="recipient-meta"><span>{r.conditions.bankType?bankLabels[r.conditions.bankType]:'Любой банковский тип'}{example?` · ${money(example.amountMinor)}`:''}</span><button type="button" className="text-button" aria-expanded={advanced} onClick={()=>setAdvanced(!advanced)}>Условия ⌄</button></div>{extra.length>0&&<p className="active-conditions">{extra.join(' · ')}</p>}</div>
+  {single?<DecisionFields decision={r.action.principal[0].decision} directory={graph.localDirectory} direction={example?.direction??bankDirection(r.conditions.bankType??'transfer')} view="simple" compact onChange={decision}/>:<p className="field-note">{r.action.principal.length} части{r.action.fee?' и комиссия':''} — в дополнительных параметрах.</p>}
+  <details className="rule-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>Дополнительные параметры{(extra.length>0||!single||r.action.fee)&&<span className="active-conditions">{[...extra,!single?`${r.action.principal.length} части`:'',r.action.fee?'Комиссия':''].filter(Boolean).join(' · ')}</span>}</summary>
+   <label>Название правила<input maxLength={160} value={r.name} onChange={e=>{setAutoName(false);patch({name:e.target.value});}}/></label>
+   <div className="fields"><label>Банковский тип<select aria-label="Банковский тип" value={r.conditions.bankType??''} onChange={e=>condition('bankType',e.target.value)}><option value="">Любой</option>{Object.entries(bankLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+   <label>Точная сумма, ₽<input inputMode="decimal" value={amountText} onChange={e=>{setAmountText(e.target.value);condition('amountMinor',e.target.value?parseAmount(e.target.value)??0:undefined);}}/></label>
+   <label>Локальный счет / карта<select aria-label="Локальный счет / карта" value={r.conditions.accountId??''} onChange={e=>condition('accountId',e.target.value)}><option value="">Не ограничивать</option>{graph.localDirectory.filter(d=>d.kind==='account'&&d.enabled&&d.confirmed).map(d=><option key={d.id} value={d.id}>{d.label} · {d.accountMask}</option>)}</select></label>
+   <label>Маска точно<input maxLength={5} value={r.conditions.accountMask??''} placeholder="Не ограничивать" onChange={e=>condition('accountMask',e.target.value)}/></label>
+   <label>Вид маски<select aria-label="Вид маски" value={r.conditions.accountKind??''} onChange={e=>condition('accountKind',e.target.value)}><option value="">Не ограничивать</option><option value="card">Карта</option><option value="account">Счет</option><option value="unknown">Не определен</option></select></label></div>
+   {single?<><DecisionFields decision={r.action.principal[0].decision} directory={graph.localDirectory} direction={example?.direction??bankDirection(r.conditions.bankType??'transfer')} view="advanced" onChange={decision}/><button type="button" className="secondary" onClick={()=>patch({action:{...r.action,principal:[...r.action.principal.map(p=>({...p,amountMinor:p.amountMinor??0})),{amountMinor:0,decision:{direction:example?.direction??bankDirection(r.conditions.bankType??'transfer')}}]}})}>Добавить часть</button></>:<ActionFields action={r.action} directory={graph.localDirectory} direction={example?.direction??bankDirection(r.conditions.bankType??'transfer')} allowSplit onChange={action=>patch({action})}/>}
+   <label className="checkbox"><input type="checkbox" checked={!!r.action.fee} onChange={e=>{const action={...r.action};if(e.target.checked)action.fee={};else delete action.fee;patch({action});}}/>Задать действие для комиссии</label>
+   {single&&r.action.fee&&<section className="fee-editor"><h4>Комиссия</h4><DecisionFields decision={r.action.fee} directory={graph.localDirectory} direction="out" onChange={fee=>patch({action:{...r.action,fee}})}/></section>}
+   <label className="checkbox"><input type="checkbox" checked={r.enabled} onChange={e=>patch({enabled:e.target.checked})}/>Правило включено</label>
+   <label className="checkbox"><input type="checkbox" checked={asDraft} onChange={e=>{setAsDraft(e.target.checked);setShowConflict(false);}}/>Сохранить без подтверждения применения</label>
+   <details className="rule-help"><summary>Уточнять или «Не определено»?</summary><p className="field-note">«Уточнять» оставляет вопрос при операции. «Не определено» фиксирует ваш выбор. Все условия должны совпасть. Изменение правила не меняет историю.</p></details>
+  </details>
+  <details className="rule-result-preview"><summary>Предпросмотр результата</summary><div className="rule-preview"><h4>{example?'На текущей операции':'На синтетическом примере'} · {money(sample.amountMinor)}</h4><p>{matchesRule(r,sample,graph.localDirectory)?'Условия совпадают.':'Условия не совпадают с примером.'}</p>{bundle.allocations.map(a=><AllocationSummary key={a.id} part={a}/>)}{[...errors,...bundle.errors,...bundle.missing].length>0&&<p className="warning">{[...new Set([...errors,...bundle.errors,...bundle.missing])].join(' · ')}</p>}</div></details>
   {error&&<p role="alert" className="warning">{error}</p>}
-  <p className="field-note">Изменение правила не меняет ранее сохраненные операции.</p>
-  <div className="actions"><button className="primary" disabled={!previewed||errors.length>0} onClick={async()=>{setBusy(true);setError('');try{const old=graph.rules.find(v=>v.id===r.id);const saved=await saveRule({...r,action:actionForRule(r.action)},old?value.version:undefined);onSaved({...saved,action:r.action});}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>Сохранить правило</button><button className="secondary" onClick={onCancel}>Отмена</button></div>
+  {showConflict&&<div className="warning" role="alert"><p>Противоречащие правила: {conflicts.map(r=>r.name).join(', ')}. При совпадении автосохранение остановится.</p><button type="button" className="secondary" onClick={()=>{setShowConflict(false);setAdvanced(true);}}>Исправить условия</button><button type="button" className="text-button" onClick={()=>void save(true)}>Сохранить конфликтующее правило</button></div>}
+  <button type="button" className="primary full rule-save" onClick={()=>void save()}>{busy?'Сохраняем…':asDraft?'Сохранить без подтверждения':r.enabled?'Сохранить и применять':'Сохранить отключенное правило'}</button><p className="save-consent">{asDraft?'Без применения к следующим операциям.':'Нажатием подтверждаю условия для следующих операций.'}</p>
  </fieldset></section>;
 }
 function newEntry():DirectoryEntry{return{...stamp(),kind:'account',label:'',enabled:true,confirmed:false,accountMask:'',accountKind:'card',owner:'unknown',role:'unknown',linkedAccountId:null,alias:'',canonicalParty:''};}
