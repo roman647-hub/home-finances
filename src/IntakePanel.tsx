@@ -1,3 +1,4 @@
+import { UIIcon } from './UIIcon';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { acknowledgeShare, receiveSharedInput } from './share-client';
 import { MAX_TEXT, SHARE_TTL, validateImages, type SharedPayload } from './share-intake';
@@ -48,7 +49,7 @@ export function IntakePanel({ locked, onText, onImages, onManual, onSelectImage,
           setStatus('Текст получен. Завершите текущее действие и нажмите «Разобрать текст SMS».');
         } else {
           latest.current.onText(payload.text, id); // direct parser path, never OCR
-          setStatus('Текст получен через «Поделиться» и разобран без OCR.');
+          setStatus('');
         }
       } else setStatus('Изображения получены. Запустите распознавание для проверки.');
       void acknowledgeShare(id).catch(() => { /* RAM expires; do not retry parsing. */ });
@@ -57,7 +58,7 @@ export function IntakePanel({ locked, onText, onImages, onManual, onSelectImage,
     // The intake is applied once; later form edits must not replay the delivery.
   }, []);
 
-  useEffect(()=>{if(!locked&&pendingText.current){const pending=pendingText.current;pendingText.current=null;onText(pending.text,pending.id);setStatus('Текст получен через «Поделиться» и разобран без OCR.');}},[locked,onText]);
+  useEffect(()=>{if(!locked&&pendingText.current){const pending=pendingText.current;pendingText.current=null;onText(pending.text,pending.id);setStatus('');}},[locked,onText]);
   useEffect(()=>{if(mode==='text'&&!collapsed)textInput.current?.focus();},[mode,collapsed]);
 
   useEffect(() => {
@@ -78,8 +79,8 @@ export function IntakePanel({ locked, onText, onImages, onManual, onSelectImage,
   return <section className={`panel text-intake ${collapsed?'intake-collapsed':''}`} aria-labelledby="text-intake-heading" hidden={collapsed&&!status&&!problem&&!files.length}>
     <div hidden={collapsed}>
     <h2 id="text-intake-heading">Добавить операции</h2>
-    <div className="intake-actions"><button className="primary" disabled={locked} onClick={()=>{setMode('text');textInput.current?.focus();}}>Вставить SMS</button><button className="secondary" disabled={locked} onClick={()=>{setMode('image');onSelectImage();}}>Выбрать скриншот <span aria-hidden="true">›</span></button><button className="secondary" disabled={locked} onClick={onManual}>+ Добавить вручную</button></div>
-    <p className="field-note">SMS также можно передать через «Поделиться».</p>
+    <div className="intake-actions"><button className="primary" disabled={locked} onClick={()=>{setMode('text');textInput.current?.focus();}}><UIIcon name="clipboard"/><span>Вставить SMS</span></button><button className="secondary" disabled={locked} onClick={()=>{setMode('image');onSelectImage();}}><UIIcon name="image"/><span>Скриншот</span></button><button className="secondary" disabled={locked} onClick={onManual}><UIIcon name="scan"/><span>Вручную</span></button></div>
+
     <div hidden={mode!=='text'} className="inline-intake">
     <label htmlFor="sms-text">Вставьте одно или несколько банковских SMS</label>
     <textarea ref={textInput} id="sms-text" value={text} maxLength={MAX_TEXT} rows={4} disabled={locked}

@@ -93,7 +93,7 @@ export function inspectDatabase(name = DATABASE_NAME): Promise<Inspection> {
 export const legacySignature = (operations: Operation[]) => JSON.stringify(decodeBackup(encodeBackup(operations)).sort((a,b)=>a.id.localeCompare(b.id)));
 export async function assertCompatibility(db:FinanceDB) {
   const c=(await db.meta.get('compatibility'))?.value as {dataRevision:number;minClient:number;catalogRevision:number}|undefined;
-  if(!c||c.dataRevision!==2||c.minClient>4||c.catalogRevision!==2)throw new Error('Нужна более новая версия приложения; запись остановлена.');
+  if(!c||c.dataRevision!==2||c.minClient>5||c.catalogRevision!==2)throw new Error('Нужна более новая версия приложения; запись остановлена.');
 }
 export async function openFinanceDatabase(db = financeDB, consentToMigrate = false, expectedLegacy?: Operation[]) {
   if (db.isOpen()) return;
@@ -161,5 +161,6 @@ export function graphFromLegacy(legacy: Operation[]): FinanceGraph {
 // Once explicit ownership links are used, pre-link clients must stop all writes.
 export async function protectLinkAccounting(db:FinanceDB=financeDB){
  const c=(await db.meta.get('compatibility'))!.value as {dataRevision:number;minClient:number;catalogRevision:number};
- if(c.minClient<4)await db.meta.put({key:'compatibility',value:{...c,minClient:4}});
+ const minClient=(await db.accountingEvents.toArray()).some(e=>e.funding)?5:4;
+ if(c.minClient<minClient)await db.meta.put({key:'compatibility',value:{...c,minClient}});
 }

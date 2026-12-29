@@ -1,0 +1,17 @@
+import { emptyGraph, bankFromDraft, createPending, allocationFromDecision, eventStatus, stamp, type Decision, type DirectoryEntry, type FinanceGraph } from '../src/accounting/model.ts';
+import { emptyDraft } from '../src/domain.ts';
+export const expense:Decision={economicType:'expense',categoryId:'E04',categoryRevision:2,priority:'mandatory',regularity:'one_off',personal:'no',direction:'out'};
+export function addPartFact(g:FinanceGraph,id:string,amount:number,date='2026-12-18',type:'payment'|'transfer'|'incoming'|'withdrawal'='payment',decisions:{amount:number;decision:Decision}[]=[{amount,decision:expense}],fee=0){
+ const fact={...bankFromDraft({...emptyDraft(),date,time:'12:00',amount:(amount/100).toFixed(2),party:id,account:'*9001',accountKind:'account',bankType:type,...(fee?{feeAmount:(fee/100).toFixed(2)}:{})},'manual'),id};const bundle=createPending(fact,'manual');
+ bundle.allocations=decisions.map((p,i)=>({...allocationFromDecision(bundle.event.id,p.amount,'principal',p.decision),id:`${id}-part-${i}`}));if(fee)bundle.allocations.push({...allocationFromDecision(bundle.event.id,fee,'fee',expense),id:`${id}-fee`});bundle.event.status=eventStatus(bundle.allocations);g.bankOperations.push(fact);g.accountingEvents.push(bundle.event);g.allocations.push(...bundle.allocations);return fact;
+}
+export function reportFixture(){const g=emptyGraph();
+ addPartFact(g,'synthetic-mixed',4300000,'2026-12-18','transfer',[{amount:3000000,decision:{economicType:'savings',savingsPurpose:'investment',direction:'out'}},{amount:1000000,decision:{...expense,categoryId:'E06'}},{amount:300000,decision:{...expense,personal:'yes'}}]);
+ addPartFact(g,'synthetic-confirming',300000,'2026-12-19');g.accountingEvents[0].mode='allocated_transfer';g.accountingLinks.push({...stamp('synthetic-terminal-link'),kind:'terminal_payment',fromOperationId:'synthetic-mixed',toOperationId:'synthetic-confirming',allocationId:'synthetic-mixed-part-2',amountMinor:300000,fromFactRevision:1,toFactRevision:1,confirmed:true});
+ const purchase=addPartFact(g,'synthetic-purchase',1800,'2026-12-31','payment',[{amount:1800,decision:{...expense,priority:'unknown',personal:'unknown',comment:'Кириллица; "кавычки"\nновая строка'}}],80);
+ const refund=addPartFact(g,'synthetic-refund',400,'2027-01-02','incoming',[{amount:400,decision:{...expense,priority:'unknown',personal:'unknown',economicType:'purchase_refund',direction:'in',comment:'Кириллица; "кавычки"\nновая строка'}}]);g.allocations.find(a=>a.eventId===`event:${refund.id}`)!.id='refund:synthetic-refund-link';g.accountingLinks.push({...stamp('synthetic-refund-link'),kind:'refund',fromOperationId:purchase.id,toOperationId:refund.id,allocationId:'synthetic-purchase-part-0',amountMinor:400,fromFactRevision:1,toFactRevision:1,confirmed:true});
+ addPartFact(g,'synthetic-salary',12000000,'2026-12-28','incoming',[{amount:12000000,decision:{economicType:'salary',direction:'in'}}]);
+ addPartFact(g,'synthetic-pending',1234,'2026-12-28','incoming',[{amount:1234,decision:{direction:'in'}}]);
+ return g;
+}
+export function syntheticAccounts(g:FinanceGraph){const a:DirectoryEntry={...stamp('synthetic-fund'),kind:'account',label:'Синтетический фонд',confirmed:true,enabled:true,accountMask:'*9001',accountKind:'account',owner:'own',role:'reserve',fundScope:'fnb',linkedAccountId:null,alias:'',canonicalParty:''};const b:DirectoryEntry={...a,...stamp('synthetic-current'),label:'Синтетический текущий',accountMask:'*9002',role:'current',fundScope:'other'};g.localDirectory.push(a,b);return[a,b];}

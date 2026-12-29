@@ -5,7 +5,7 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
   const requests: string[] = [];
   context.on('request', request => requests.push(request.url()));
   await page.goto('/');
-  await page.getByRole('button', { name: '+ Добавить вручную' }).click();
+  await page.getByRole('button', { name: 'Вручную' }).click();
   const card = page.locator('article.draft');
   await card.getByLabel('Сумма, ₽').fill('123,45');
   await card.getByLabel('Дата', { exact: true }).fill('2026-12-18');
@@ -13,9 +13,9 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
   await card.getByLabel('Получатель / отправитель').fill('Тестовый магазин');
   await card.getByLabel('Карта / счет').fill('*1234');
   await card.getByLabel('Разрешаю сохранить с неопределенными признаками').check();
-  await page.getByRole('button', { name: 'Сохранить выбранные' }).click();
-  await expect(page.locator('.message[role="status"]')).toContainText('Сохранено: 1');
-  await page.getByRole('button', { name: '+ Добавить вручную' }).click();
+  await page.getByRole('button', { name: 'Сохранить операцию', exact:true }).click();
+  await expect(page.locator('.message[role="status"]')).toContainText('Операция сохранена');
+  await page.getByRole('button', { name: '+ Добавить вручную', exact:true }).click();
   const repeated = page.locator('article.draft').last();
   await repeated.getByLabel('Сумма, ₽').fill('123,45');
   await repeated.getByLabel('Дата', { exact: true }).fill('2026-12-18');
@@ -23,8 +23,8 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
   await repeated.getByLabel('Получатель / отправитель').fill('Тестовый магазин');
   await repeated.getByLabel('Карта / счет').fill('*1234');
   await repeated.getByLabel('Разрешаю сохранить с неопределенными признаками').check();
-  await page.getByRole('button', { name: 'Сохранить выбранные' }).click();
-  await expect(page.locator('.message[role="status"]')).toContainText('Повторов пропущено: 1');
+  await page.getByRole('button', { name: 'Сохранить операцию', exact:true }).click();
+  await expect(page.locator('.message[role="status"]')).toContainText('Операция уже существует');
   await page.getByRole('button', { name: /^Операции/ }).click();
   await expect(page.getByRole('heading', { name: 'Тестовый магазин', exact: true })).toBeVisible();
   await page.reload();
@@ -75,7 +75,7 @@ test('local screenshot OCR works after disconnecting the browser', async ({ page
   await expect(page.getByText('Выполнена', { exact: true })).toBeVisible({ timeout: 120_000 });
   await context.setOffline(true);
   await page.reload();
-  await page.getByRole('button',{name:'Выбрать скриншот',exact:false}).click();
+  await page.getByRole('button',{name:'Скриншот',exact:false}).click();
   await page.locator('#screenshot').setInputFiles(process.env.OCR_SCREENSHOT!);
   await page.getByRole('button', { name: /Распознать на устройстве/ }).click();
   if (process.env.OCR_EXPECTED_COUNT) {

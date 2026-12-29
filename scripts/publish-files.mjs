@@ -26,4 +26,7 @@ export const files = [
   'tests/data-management.test.ts', 'tests/finance.test.ts', 'tests/e2e/finance.spec.ts', 'docs/block2-acceptance.md', 'docs/block3-acceptance.md',
   'docs/block1-acceptance.md',
   'docs/offline-tools.md',
+  'src/reports/period.ts', 'src/reports/projection.ts', 'src/reports/funding.ts', 'src/reports/csv.ts', 'src/reports/ReportsPanel.tsx',
+  'tests/report-fixture.ts', 'tests/reports.test.ts', 'tests/save-with-rule.test.ts', 'tests/e2e/stage4.spec.ts',
+  'docs/csv-contract.md', 'docs/stage4-acceptance.md',
 ];

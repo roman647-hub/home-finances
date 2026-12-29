@@ -64,7 +64,7 @@ export async function commitDataChange(plan:DataPlan,db:FinanceDB=financeDB){
    await db.operations.clear();
    await db.meta.bulkPut([{key:'legacyBaseline',value:[]},{key:'importedLegacyPending',value:plan.scope==='database'?next.legacyPending:[]}]);
   }
-  if(usesLinkAccounting(next.graph))await protectLinkAccounting(db);
+  if(usesLinkAccounting(next.graph)||next.graph.accountingEvents.some(e=>e.funding))await protectLinkAccounting(db);
   return dataCounts(next.graph);
  });
 }
