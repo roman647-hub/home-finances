@@ -14,7 +14,7 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
   await card.getByLabel('Карта / счет').fill('*1234');
   await card.getByLabel('Разрешаю сохранить с неопределенными признаками').check();
   await page.getByRole('button', { name: 'Сохранить операцию', exact:true }).click();
-  await expect(page.locator('.message[role="status"]')).toContainText('Операция сохранена');
+  await expect(page.locator('.save-toast')).toContainText('Операция сохранена');
   await page.getByRole('button', { name: '+ Добавить вручную', exact:true }).click();
   const repeated = page.locator('article.draft').last();
   await repeated.getByLabel('Сумма, ₽').fill('123,45');
@@ -24,7 +24,7 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
   await repeated.getByLabel('Карта / счет').fill('*1234');
   await repeated.getByLabel('Разрешаю сохранить с неопределенными признаками').check();
   await page.getByRole('button', { name: 'Сохранить операцию', exact:true }).click();
-  await expect(page.locator('.message[role="status"]')).toContainText('Операция уже существует');
+  await expect(page.locator('article.draft')).toContainText('Операция уже существует');
   await page.getByRole('button', { name: /^Операции/ }).click();
   await expect(page.getByRole('heading', { name: 'Тестовый магазин', exact: true })).toBeVisible();
   await page.reload();

@@ -1,7 +1,7 @@
 {
   "name": "home-finances",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
@@ -15,7 +15,7 @@
     "test:ocr": "node --experimental-strip-types scripts/check-ocr.mjs",
     "test:e2e": "playwright test",
     "build:share": "node scripts/build-share.mjs",
-    "test:finance": "node --experimental-strip-types --test tests/finance.test.ts tests/data-management.test.ts tests/links.test.ts tests/reports.test.ts tests/save-with-rule.test.ts",
+    "test:finance": "node --experimental-strip-types --test tests/finance.test.ts tests/data-management.test.ts tests/links.test.ts tests/reports.test.ts tests/save-with-rule.test.ts tests/save-feedback.test.ts",
     "check:publication": "node scripts/check-publication.mjs"
   },
   "dependencies": {

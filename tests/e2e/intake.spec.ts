@@ -81,7 +81,7 @@ test('new bank format and separate fee can be explicitly deferred without invent
   await expect(card.locator('.recognized-bank')).toContainText('Комиссия 10 ₽');
   await card.getByLabel('Дата', { exact: true }).fill('2026-12-27');
   await card.getByRole('button', { name: 'Отложить классификацию', exact: true }).click();
-  await expect(page.locator('.message.success')).toContainText('Операция сохранена');
+  await expect(page.locator('.save-toast')).toContainText('Операция сохранена');
   await page.getByRole('button', { name: /^Операции/ }).click();
   await expect(page.locator('article.operation')).toHaveCount(1);
   await expect(page.locator('article.operation')).toContainText('Перевод');
@@ -125,12 +125,12 @@ test('repeated share does not duplicate a reviewed saved operation', async ({ pa
   await expect(page.locator('article.draft')).toHaveCount(1);
   await page.locator('article.draft').getByLabel('Дата', { exact: true }).fill('2026-12-27');
   await page.locator('article.draft').getByRole('button', { name: 'Отложить классификацию', exact: true }).click();
-  await expect(page.locator('.message.success')).toContainText('Операция сохранена');
+  await expect(page.locator('.save-toast')).toContainText('Операция сохранена');
   await share(page, sample);
   await expect(page.locator('article.draft')).toHaveCount(1);
   await page.locator('article.draft').getByLabel('Дата', { exact: true }).fill('2026-12-27');
   await page.locator('article.draft').getByRole('button', { name: 'Отложить классификацию', exact: true }).click();
-  await expect(page.locator('.message.success')).toContainText('Операция уже существует');
+  await expect(page.locator('article.draft')).toContainText('Операция уже существует');
   await page.getByRole('button', { name: /^Операции/ }).click();
   await expect(page.locator('article.operation')).toHaveCount(1);
 });
