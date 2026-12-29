@@ -1,16 +1,21 @@
 import { containsSecret, parseAmount, validDate, type BankType, type Draft, type Operation } from '../domain.ts';
 
-export const DATA_REVISION = 1;
-export const CATALOG_REVISION = 1;
+export const DATA_REVISION = 2;
+export const CATALOG_REVISION = 2;
 export const categories = {
-  E01: 'ЖКХ и связь', E02: 'Автомобиль', E03: 'Налоги', E04: 'Продукты',
+  E01: 'ЖКХ и связь', E02: 'Автомобиль и транспорт', E03: 'Налоги', E04: 'Продукты',
   E05: 'Здоровье', E06: 'Семья', E07: 'Личные расходы и подарки',
-  E08: 'Досуг и образование', E09: 'Отпуск и путешествия', E10: 'Дом и ремонт', E11: 'Дом и развитие',
+  E08: 'Досуг и образование', E09: 'Путешествия — транспорт', E10: 'Дом и ремонт', E11: 'Дом и развитие',
+  E12: 'Путешествия — проживание', E13: 'Путешествия — досуг', E14: 'Путешествия — прочее',
 } as const;
 export type ExpenseCategory = keyof typeof categories;
 export type Direction = 'in' | 'out' | 'unknown';
 export type AccountKind = 'card' | 'account' | 'unknown';
-export type Priority = 'priority' | 'basic' | 'nonessential' | 'unknown' | 'not_applicable';
+// Old values remain lossless until the owner explicitly reclassifies them.
+export type Priority = 'mandatory' | 'additional' | 'priority' | 'basic' | 'nonessential' | 'unknown' | 'not_applicable';
+export type SavingsPurpose = 'investment' | 'pension' | 'insurance' | 'unknown';
+export type FundScope = 'fnb' | 'cushion' | 'other' | 'unknown';
+export type ReservePurpose = 'personal' | 'living' | 'repair' | 'other' | 'unknown';
 export type Regularity = 'recurring' | 'one_off' | 'unknown' | 'not_applicable';
 export type Personal = 'yes' | 'no' | 'unknown' | 'not_applicable';
 export type EconomicType = 'expense' | 'salary' | 'internal_transfer' | 'savings' | 'capital_return' | 'purchase_refund';
@@ -28,12 +33,14 @@ export interface BankOperation extends Versioned {
 }
 export interface FundingSource { state: 'known' | 'unknown' | 'not_applicable'; id: string | null; label: string }
 export interface Decision {
+  categoryRevision?: 1 | 2; savingsPurpose?: SavingsPurpose; reservePurpose?: ReservePurpose;
   economicType?: EconomicType | null; categoryId?: ExpenseCategory | 'SALARY' | null;
   priority?: Priority; regularity?: Regularity; personal?: Personal; fundingSource?: FundingSource;
   direction?: Direction; fromAccountId?: string | null; toAccountId?: string | null;
   object?: string; purpose?: string; comment?: string;
 }
 export interface Allocation extends Versioned {
+  categoryRevision?: 1 | 2; savingsPurpose?: SavingsPurpose; reservePurpose?: ReservePurpose;
   eventId: string; component: 'principal' | 'fee'; amountMinor: number; currency: 'RUB';
   classificationStatus: 'confirmed' | 'pending'; economicType: EconomicType | null;
   categoryId: ExpenseCategory | 'SALARY' | null; priority: Priority; regularity: Regularity;
@@ -52,6 +59,7 @@ export interface AccountingLink extends Versioned {
   confirmed: boolean;
 }
 export interface DirectoryEntry extends Versioned {
+  fundScope?: FundScope;
   kind: 'account' | 'party_alias'; label: string; enabled: boolean; confirmed: boolean;
   accountMask: string | null; accountKind: AccountKind; owner: 'own' | 'external' | 'unknown';
   role: 'reserve' | 'current' | 'investment' | 'other' | 'unknown'; linkedAccountId: string | null;
@@ -59,7 +67,7 @@ export interface DirectoryEntry extends Versioned {
 }
 export interface RuleConditions {
   party?: string; bankType?: BankType; accountId?: string; accountMask?: string;
-  accountKind?: AccountKind; amountMinor?: number;
+  accountKind?: AccountKind; amountMinor?: number; excludeAmountMinor?: number;
 }
 export interface RuleAction { principal: { amountMinor: number | null; decision: Decision; allocationId?: string }[]; fee?: Decision }
 export interface ClassificationRule {
@@ -81,6 +89,22 @@ export interface FinanceGraph {
 }
 export const emptyGraph = (): FinanceGraph => ({ bankOperations: [], accountingEvents: [], allocations: [], accountingLinks: [], localDirectory: [], rules: [], tombstones: [] });
 export const normalize = (s: string) => s.normalize('NFKC').toLocaleLowerCase('ru').replace(/\s+/gu, ' ').trim();
+export const legacyTravel = (d: Decision) => d.categoryId === 'E09' && d.categoryRevision !== 2;
+export const categoryLabel = (d: Decision) => legacyTravel(d) ? 'Путешествия — прежняя общая статья, уточнить' : d.categoryId === 'SALARY' ? 'Зарплата' : d.categoryId ? categories[d.categoryId] : '';
+export const businessPriority = (p: Priority) => ['priority','basic','nonessential'].includes(p) ? 'unknown' : p;
+export function decisionMetadata(d: Decision): Pick<Decision,'categoryRevision'|'savingsPurpose'|'reservePurpose'> {
+  return {...(d.categoryRevision !== undefined ? {categoryRevision:d.categoryRevision} : {}),
+    ...(d.savingsPurpose !== undefined ? {savingsPurpose:d.savingsPurpose} : {}),
+    ...(d.reservePurpose !== undefined ? {reservePurpose:d.reservePurpose} : {})};
+}
+export function validateDecisionMetadata(d: Decision): string[] {
+  const errors:string[]=[];
+  if(d.categoryRevision!==undefined&&![1,2].includes(d.categoryRevision))errors.push('Неизвестная ревизия статьи');
+  if(d.categoryRevision===1&&['E12','E13','E14'].includes(d.categoryId??''))errors.push('Новая статья требует ревизии каталога 2');
+  if(d.savingsPurpose!==undefined&&(!['investment','pension','insurance','unknown'].includes(d.savingsPurpose)||d.economicType!=='savings'))errors.push('Назначение накоплений применимо только к накоплениям');
+  if(d.reservePurpose!==undefined&&(!['personal','living','repair','other','unknown'].includes(d.reservePurpose)||d.economicType!=='internal_transfer'))errors.push('Назначение ФНБ применимо только к переводу');
+  return errors;
+}
 export const timestamp = () => new Date().toISOString();
 export const stamp = (id: string = crypto.randomUUID()): Versioned => { const t = timestamp(); return { id, revision: 1, createdAt: t, updatedAt: t }; };
 export const unknownFunding = (): FundingSource => ({ state: 'unknown', id: null, label: '' });
@@ -146,7 +170,7 @@ export function possibleDuplicate(a: FactMatch, b: FactMatch) {
 export function allocationFromDecision(eventId: string, amountMinor: number, component: Allocation['component'], d: Decision = {}, origin: Origin = 'manual'): Allocation {
   const type = d.economicType ?? null;
   const expense = type === 'expense' || type === 'purchase_refund';
-  return { ...stamp(), eventId, amountMinor, currency: 'RUB', component,
+  return { ...stamp(), ...decisionMetadata(d), eventId, amountMinor, currency: 'RUB', component,
     economicType: type, classificationStatus: type ? 'confirmed' : 'pending', categoryId: d.categoryId ?? (type === 'salary' ? 'SALARY' : null),
     priority: expense || !type ? d.priority ?? 'unknown' : 'not_applicable',
     regularity: expense || !type ? d.regularity ?? 'unknown' : 'not_applicable',
@@ -158,10 +182,10 @@ export function allocationFromDecision(eventId: string, amountMinor: number, com
 export function analyticsStatus(a: Allocation): 'complete' | 'incomplete' | 'not_applicable' {
   if (a.classificationStatus === 'pending') return 'incomplete';
   if (!['expense','purchase_refund'].includes(a.economicType!)) return 'not_applicable';
-  return [a.priority,a.regularity,a.personal].includes('unknown') || a.fundingSource.state !== 'known' ? 'incomplete' : 'complete';
+  return legacyTravel(a) || [businessPriority(a.priority),a.regularity,a.personal].includes('unknown') ? 'incomplete' : 'complete';
 }
 export function validateAllocation(a: Allocation): string[] {
-  const errors: string[] = [];
+  const errors: string[] = validateDecisionMetadata(a);
   if (!validMinor(a.amountMinor) || a.currency !== 'RUB') errors.push('Некорректная сумма составляющей');
   const expense = a.economicType === 'expense' || a.economicType === 'purchase_refund';
   if (a.classificationStatus === 'confirmed' && !a.economicType) errors.push('Нужно экономическое назначение');
@@ -169,7 +193,7 @@ export function validateAllocation(a: Allocation): string[] {
   if (expense && (!a.categoryId || !Object.hasOwn(categories,a.categoryId))) errors.push('Выберите статью расхода');
   if (a.economicType === 'salary' && a.categoryId !== 'SALARY') errors.push('Единственная статья дохода — зарплата');
   if (a.economicType && !expense && a.economicType !== 'salary' && a.categoryId !== null) errors.push('Статья неприменима');
-  if (!['priority','basic','nonessential','unknown','not_applicable'].includes(a.priority) || !['recurring','one_off','unknown','not_applicable'].includes(a.regularity) || !['yes','no','unknown','not_applicable'].includes(a.personal)) errors.push('Некорректные аналитические признаки');
+  if (!['mandatory','additional','priority','basic','nonessential','unknown','not_applicable'].includes(a.priority) || !['recurring','one_off','unknown','not_applicable'].includes(a.regularity) || !['yes','no','unknown','not_applicable'].includes(a.personal)) errors.push('Некорректные аналитические признаки');
   if (expense && [a.priority,a.regularity,a.personal].includes('not_applicable')) errors.push('У расхода признак не может быть неприменимым');
   if (!a.economicType && [a.priority,a.regularity,a.personal].some(v => v !== 'unknown')) errors.push('У ожидающей части признаки неизвестны');
   if (a.economicType && !expense && [a.priority,a.regularity,a.personal].some(v => v !== 'not_applicable')) errors.push('У нерасходного типа признаки неприменимы');

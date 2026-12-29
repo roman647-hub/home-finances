@@ -20,7 +20,7 @@ export const files = [
   'src/accounting/model.ts', 'src/accounting/BankFields.tsx', 'src/accounting/OperationList.tsx',
   'src/classification/rules.ts', 'src/classification/ReviewCard.tsx',
   'src/classification/RulesPanel.tsx', 'src/classification/DecisionFields.tsx',
-  'src/storage/database.ts', 'src/storage/finance-service.ts',
+  'src/storage/database.ts', 'src/storage/finance-service.ts', 'src/storage/test-reset.ts',
   'src/backup/format.ts', 'src/backup/restore.ts', 'src/backup/directory.ts', 'src/backup/BackupPanel.tsx',
   'tests/finance.test.ts', 'tests/e2e/finance.spec.ts', 'docs/block2-acceptance.md',
   'docs/block1-acceptance.md',

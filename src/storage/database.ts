@@ -29,7 +29,13 @@ export class FinanceDB extends Dexie {
       accountingEvents:'id, &bankOperationId', allocations:'id, eventId', accountingLinks:'id, fromOperationId, toOperationId',
       localDirectory:'id, kind', rules:'id', meta:'key', tombstones:'id, entityType, entityId' })
       .upgrade(async tx => this.seed(tx,await tx.table('operations').toArray()));
-    this.on('populate',tx => this.seed(tx,[]));
+    this.on('populate',async tx => { await this.seed(tx,[]); await tx.table('meta').put({key:'compatibility',value:{dataRevision:2,minClient:3,catalogRevision:2}}); });
+    // Contract barrier only: historical rows, IDs, revisions and amounts remain unchanged.
+    this.version(3).stores({}).upgrade(async tx => {
+      const old=(await tx.table('meta').get('compatibility'))?.value;
+      if(!old||old.dataRevision!==1||old.minClient>2||old.catalogRevision!==1)throw new Error('Неизвестный контракт данных; обновление отменено');
+      await tx.table('meta').put({key:'compatibility',value:{dataRevision:2,minClient:3,catalogRevision:2}});
+    });
     this.on('versionchange',() => { this.close(); this.onCompatibilityChange('Данные обновлены в другом окне. Обновите приложение; запись остановлена.'); return false; });
     this.on('blocked',() => this.onCompatibilityChange('Закройте другие окна приложения: они удерживают прежнюю базу. Данные не очищайте.'));
   }
@@ -74,7 +80,7 @@ export function inspectDatabase(name = DATABASE_NAME): Promise<Inspection> {
     request.onsuccess = () => {
       const connection = request.result;
       const schemaVersion = connection.version / 10;
-      if (schemaVersion > 2) { connection.close(); reject(new Error('Нужна более новая версия приложения. База не изменена.')); return; }
+      if (schemaVersion > 3) { connection.close(); reject(new Error('Нужна более новая версия приложения. База не изменена.')); return; }
       const migrated = connection.objectStoreNames.contains('bankOperations');
       if (!connection.objectStoreNames.contains('operations')) { connection.close(); resolve({ schemaVersion,legacy:[],migrated }); return; }
       const tx = connection.transaction('operations','readonly');
@@ -86,8 +92,8 @@ export function inspectDatabase(name = DATABASE_NAME): Promise<Inspection> {
 }
 export const legacySignature = (operations: Operation[]) => JSON.stringify(decodeBackup(encodeBackup(operations)).sort((a,b)=>a.id.localeCompare(b.id)));
 export async function assertCompatibility(db:FinanceDB) {
-  const c=(await db.meta.get('compatibility'))?.value as {dataRevision:number;minClient:number}|undefined;
-  if(!c||c.dataRevision!==1||c.minClient>2)throw new Error('Нужна более новая версия приложения; запись остановлена.');
+  const c=(await db.meta.get('compatibility'))?.value as {dataRevision:number;minClient:number;catalogRevision:number}|undefined;
+  if(!c||c.dataRevision!==2||c.minClient>3||c.catalogRevision!==2)throw new Error('Нужна более новая версия приложения; запись остановлена.');
 }
 export async function openFinanceDatabase(db = financeDB, consentToMigrate = false, expectedLegacy?: Operation[]) {
   if (db.isOpen()) return;
@@ -98,8 +104,7 @@ export async function openFinanceDatabase(db = financeDB, consentToMigrate = fal
     if (db.expectedLegacySnapshot !== legacySignature(inspection.legacy)) throw new Error('Старые записи изменились после выгрузки копии. Скачайте свежую копию.');
   }
   await db.open();
-  const compatibility = (await db.meta.get('compatibility'))?.value as { dataRevision:number; minClient:number } | undefined;
-  if (!compatibility || compatibility.dataRevision !== 1 || compatibility.minClient > 2) { db.close(); throw new Error('Формат данных требует обновления приложения'); }
+  try { await assertCompatibility(db); } catch { db.close(); throw new Error('Формат данных требует обновления приложения'); }
 }
 export async function readGraph(db = financeDB): Promise<FinanceGraph> {
   if (!db.isOpen()) throw new Error('База не открыта: сначала проверка совместимости');

@@ -17,6 +17,7 @@ function tombstone(entityType: Tombstone['entityType'], entityId: string, revisi
 async function validateReferences(parts: Allocation[], db: FinanceDB) {
   const directory = await db.localDirectory.toArray();
   for (const a of parts) {
+    if(a.economicType==='internal_transfer'&&a.fromAccountId&&a.toAccountId&&![a.fromAccountId,a.toAccountId].every(id=>directory.some(e=>e.id===id&&e.kind==='account'&&e.accountKind==='account'&&e.owner==='own'&&e.enabled&&e.confirmed)))throw new Error('Внутренний перевод требует два подтвержденных собственных счета');
     for (const id of [a.fromAccountId,a.toAccountId]) if (id && !directory.some(e => e.id===id && e.kind==='account' && e.confirmed)) throw new Error('Счет назначения не подтвержден в локальном справочнике');
     if (a.fundingSource.id && !directory.some(e => e.id===a.fundingSource.id && e.kind==='account' && e.confirmed)) throw new Error('Неизвестный локальный источник средств');
   }
@@ -65,7 +66,7 @@ export async function intakeOperation(op: BankOperation, options: {
     const rule = automatic ? resolution.rule! : undefined;
     if (rule && (!rule.enabled || !rule.confirmed || !matchesRule(rule,op,directory))) return {status:'review',reasons:['Правило больше не применимо']};
     const action = automatic ? rule!.action : options.action;
-    const bundle = action ? applyAction(op,action,rule,!automatic) : {...createPending(op,'manual'),missing:['Экономическое назначение'],errors:[]};
+    const bundle = action ? applyAction(op,action,rule,!automatic,directory) : {...createPending(op,'manual'),missing:['Экономическое назначение'],errors:[]};
     if (bundle.errors.length) {
       if (automatic) return {status:'review',reasons:bundle.errors};
       throw new Error(bundle.errors.join('. '));
@@ -100,7 +101,7 @@ export async function editFinancialOperation(op: BankOperation, expectedRevision
     const oldParts=await db.allocations.where('eventId').equals(oldEvent.id).toArray();
     const factChanged=stableJSON(factMatch(existing))!==stableJSON(factMatch(op))||existing.direction!==op.direction;
     const fact={...op,revision:expectedRevision+1,createdAt:existing.createdAt,updatedAt:timestamp(),autoSaved:existing.autoSaved,inputSource:existing.inputSource};
-    const bundle=action ? applyAction(fact,action,undefined,true) : {...createPending(fact,'manual'),missing:['Экономическое назначение'],errors:[]};
+    const bundle=action ? applyAction(fact,action,undefined,true,await db.localDirectory.toArray()) : {...createPending(fact,'manual'),missing:['Экономическое назначение'],errors:[]};
     if (bundle.errors.length) throw new Error(bundle.errors.join('. '));
     if (bundle.missing.length&&!options.allowUnknown) throw new Error(`Уточните: ${bundle.missing.join(', ')}`);
     const accountingRisks=await terminalPaymentRisks(fact,bundle.allocations,(await db.bankOperations.toArray()).filter(f=>f.id!==fact.id),db);
