@@ -24,6 +24,11 @@ export function planFinanceRestore(incoming:DecodedBackup,current:FinanceGraph,r
       if(!allowDeleted(kind,entity.id))continue;
       const match=current[section].find(e=>semantic(e)===semantic(entity));
       if(match){map.set(entity.id,match.id);continue;}
+      if(section==='localDirectory'){
+        const entry=entity as FinanceGraph['localDirectory'][number];
+        const collision=entry.kind==='account'&&[...current.localDirectory,...additions.localDirectory].some(e=>e.kind==='account'&&e.accountKind===entry.accountKind&&e.accountMask===entry.accountMask);
+        if(collision){plan.conflicts++;dependencyConflict=true;continue;}
+      }
       map.set(entity.id,entity.id);(additions[section] as typeof source[typeof section]).push(structuredClone(entity) as never);
     }
   }

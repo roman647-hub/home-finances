@@ -17,7 +17,7 @@ export function ReviewCard({draft,index,graph,action,onAction,allowUnknown,onAll
  let fact:BankOperation|null=null,problem='';try{fact=draftFact(draft);}catch(e){problem=(e as Error).message;}
  const resolution=fact?selectRule(fact,graph.rules,graph.localDirectory):null;
  const effective=action??resolution?.rule?.action??{principal:[{amountMinor:null,decision:{}}]};
- const bundle=fact?applyAction(fact,effective,resolution?.rule??undefined):null;
+ const bundle=fact?applyAction(fact,effective,resolution?.rule??undefined,false,graph.localDirectory):null;
  const duplicate=fact?graph.bankOperations.some(f=>f.id!==fact!.id&&possibleDuplicate(f,fact!)):false;
  const saved=result&&['saved','replayed'].includes(result.status);
  const storedFact=graph.bankOperations.find(f=>f.id===result?.operationId);

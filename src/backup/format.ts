@@ -1,13 +1,13 @@
 import { decodeBackup as decodeV1, MAX_BACKUP_SIZE as MAX_V1 } from '../backup.ts';
 import { graphFromLegacy } from '../storage/database.ts';
-import { categories, validateBank, validateBundle, validMinor, textErrors, type FinanceGraph,
+import { categories, DATA_REVISION, CATALOG_REVISION, validateBank, validateBundle, validMinor, textErrors, type FinanceGraph,
   type BankOperation, type ClassificationRule, type Decision, type FundingSource, type LegacyChange } from '../accounting/model.ts';
 import { validateDirectory, validateRule } from '../classification/rules.ts';
 import type { Operation } from '../domain.ts';
 
 export const MAX_V2_BACKUP_SIZE=32*1024*1024;
 export interface BackupV2 extends FinanceGraph {
-  format:'home-finances';version:2;schemaRevision:1;catalogRevision:1;appVersion:string;exportedAt:string;
+  format:'home-finances';version:2;schemaRevision:1|2;catalogRevision:1|2;appVersion:string;exportedAt:string;
   legacyPending:LegacyChange[];
 }
 export interface DecodedBackup { snapshot:BackupV2; sourceVersion:1|2 }
@@ -28,15 +28,19 @@ const bankTypes=['payment','sbp_payment','transfer','incoming','withdrawal','deb
 const directions=['in','out','unknown'];
 const origins=['migration','manual','rule','restore'];
 const economicTypes=['expense','salary','internal_transfer','savings','capital_return','purchase_refund'];
-const priorities=['priority','basic','nonessential','unknown','not_applicable'];
+const priorities=['mandatory','additional','priority','basic','nonessential','unknown','not_applicable'];
 const regularities=['recurring','one_off','unknown','not_applicable'];
 const personal=['yes','no','unknown','not_applicable'];
 const fundingKeys=['state','id','label'];
 const decisionKeys=['economicType','categoryId','priority','regularity','personal','fundingSource','direction','fromAccountId','toAccountId','object','purpose','comment'];
+const metadataKeys=['categoryRevision','savingsPurpose','reservePurpose'];
 const versioned=['id','revision','createdAt','updatedAt'];
 function base(o:Obj){id(o.id);integer(o.revision);dateTime(o.createdAt);dateTime(o.updatedAt);}
 function funding(v:unknown){const o=obj(v,fundingKeys);one(o.state,['known','unknown','not_applicable']);nullableId(o.id);str(o.label);}
-function decision(v:unknown){const o=obj(v,decisionKeys,[]);
+function decision(v:unknown){const o=obj(v,[...decisionKeys,...metadataKeys],[]);
+  if('categoryRevision'in o)one(o.categoryRevision,[1,2]);
+  if('savingsPurpose'in o)one(o.savingsPurpose,['investment','pension','insurance','unknown']);
+  if('reservePurpose'in o)one(o.reservePurpose,['personal','living','repair','other','unknown']);
   if('economicType'in o)one(o.economicType,[null,...economicTypes]);if('categoryId'in o)one(o.categoryId,[null,'SALARY',...Object.keys(categories)]);
   if('priority'in o)one(o.priority,priorities);if('regularity'in o)one(o.regularity,regularities);if('personal'in o)one(o.personal,personal);
   if('fundingSource'in o)funding(o.fundingSource);if('direction'in o)one(o.direction,directions);
@@ -47,10 +51,11 @@ function decision(v:unknown){const o=obj(v,decisionKeys,[]);
 function rule(v:unknown){
   const o=obj(v,['id','version','name','enabled','confirmed','conditions','action','createdAt','updatedAt']);
   id(o.id);integer(o.version);str(o.name);bool(o.enabled);bool(o.confirmed);dateTime(o.createdAt);dateTime(o.updatedAt);
-  const c=obj(o.conditions,['party','bankType','accountId','accountMask','accountKind','amountMinor'],[]);
+  const c=obj(o.conditions,['party','bankType','accountId','accountMask','accountKind','amountMinor','excludeAmountMinor'],[]);
   if('party'in c)str(c.party);if('bankType'in c)one(c.bankType,bankTypes);if('accountId'in c)id(c.accountId);
   if('accountMask'in c)str(c.accountMask,5);if('accountKind'in c)one(c.accountKind,['card','account','unknown']);
   if('amountMinor'in c&&!validMinor(c.amountMinor))fail('сумма условия');
+  if('excludeAmountMinor'in c&&!validMinor(c.excludeAmountMinor))fail('исключенная сумма');
   const a=obj(o.action,['principal','fee'],['principal']);if(!Array.isArray(a.principal)||a.principal.length<1||a.principal.length>30)fail('число частей правила');
   for(const p of a.principal as unknown[]){const part=obj(p,['amountMinor','decision']);if(part.amountMinor!==null&&!validMinor(part.amountMinor))fail('сумма части правила');decision(part.decision);}
   if('fee'in a)decision(a.fee);
@@ -62,16 +67,17 @@ function bank(v:unknown){const o=obj(v,[...versioned,'date','time','bankType','a
   if(!validMinor(o.amountMinor)||(o.feeMinor!==null&&!validMinor(o.feeMinor,true)))fail('сумма банковского факта');
   const errors=validateBank(o as unknown as BankOperation);if(errors.length)fail(errors.join('. '));
 }
-function allocation(v:unknown){const o=obj(v,[...versioned,'eventId','component','amountMinor','currency','classificationStatus',...decisionKeys,'decisionOrigin','ruleId','ruleVersion']);base(o);id(o.eventId);
+function allocation(v:unknown){const required=[...versioned,'eventId','component','amountMinor','currency','classificationStatus',...decisionKeys,'decisionOrigin','ruleId','ruleVersion'];const o=obj(v,[...required,...metadataKeys],required);base(o);id(o.eventId);
   one(o.component,['principal','fee']);if(!validMinor(o.amountMinor))fail('сумма составляющей');one(o.currency,['RUB']);one(o.classificationStatus,['confirmed','pending']);
-  decision(Object.fromEntries(decisionKeys.map(k=>[k,o[k]])));one(o.decisionOrigin,origins);nullableId(o.ruleId);if(o.ruleVersion!==null)integer(o.ruleVersion);
+  decision(Object.fromEntries([...decisionKeys,...metadataKeys.filter(k=>k in o)].map(k=>[k,o[k]])));one(o.decisionOrigin,origins);nullableId(o.ruleId);if(o.ruleVersion!==null)integer(o.ruleVersion);
   if((o.ruleId===null)!==(o.ruleVersion===null))fail('основание правила');
 }
 function event(v:unknown){const o=obj(v,[...versioned,'bankOperationId','factRevision','mode','status','decisionOrigin','ruleId','ruleVersion']);base(o);id(o.bankOperationId);integer(o.factRevision);
   one(o.mode,['direct','allocated_transfer','terminal_payments','cash_pending']);one(o.status,['confirmed','pending','partial']);one(o.decisionOrigin,origins);nullableId(o.ruleId);if(o.ruleVersion!==null)integer(o.ruleVersion);
   if((o.ruleId===null)!==(o.ruleVersion===null))fail('основание события');
 }
-function directory(v:unknown){const o=obj(v,[...versioned,'kind','label','enabled','confirmed','accountMask','accountKind','owner','role','linkedAccountId','alias','canonicalParty']);base(o);
+function directory(v:unknown){const required=[...versioned,'kind','label','enabled','confirmed','accountMask','accountKind','owner','role','linkedAccountId','alias','canonicalParty'];const o=obj(v,[...required,'fundScope'],required);base(o);
+  if('fundScope'in o)one(o.fundScope,['fnb','cushion','other','unknown']);
   one(o.kind,['account','party_alias']);str(o.label);bool(o.enabled);bool(o.confirmed);if(o.accountMask!==null)str(o.accountMask,5);
   one(o.accountKind,['card','account','unknown']);one(o.owner,['own','external','unknown']);one(o.role,['reserve','current','investment','other','unknown']);nullableId(o.linkedAccountId);str(o.alias);str(o.canonicalParty);
 }
@@ -128,12 +134,17 @@ export function decodeFinanceBackup(text:string):DecodedBackup{
   let value:unknown;try{value=JSON.parse(text);}catch{fail('некорректный JSON');}
   if((value as Obj)?.version===1){if(size>MAX_V1)fail('копия v1 больше 8 МБ');const graph=graphFromLegacy(decodeV1(text));return {sourceVersion:1,snapshot:{...graph,format:'home-finances',version:2,schemaRevision:1,catalogRevision:1,appVersion:'v1-adapter',exportedAt:new Date().toISOString(),legacyPending:[]}};}
   const keys=['format','version','schemaRevision','catalogRevision','appVersion','exportedAt','bankOperations','accountingEvents','allocations','accountingLinks','localDirectory','rules','tombstones','legacyPending'];
-  const o=obj(value,keys);if(o.format!=='home-finances'||o.version!==2||o.schemaRevision!==1||o.catalogRevision!==1)fail('неизвестная версия или ревизия');str(o.appVersion,60);dateTime(o.exportedAt);
+  const o=obj(value,keys);if(o.format!=='home-finances'||o.version!==2||!((o.schemaRevision===1&&o.catalogRevision===1)||(o.schemaRevision===2&&o.catalogRevision===2)))fail('неизвестная версия или ревизия');str(o.appVersion,60);dateTime(o.exportedAt);
   const sections:[string,number,(v:unknown)=>void][]=[['bankOperations',20000,bank],['accountingEvents',20000,event],['allocations',100000,allocation],['accountingLinks',40000,link],['localDirectory',10000,directory],['rules',10000,rule],['tombstones',100000,tombstone],['legacyPending',20000,legacyChange]];
   for(const [key,limit,check] of sections){if(!Array.isArray(o[key])||(o[key] as unknown[]).length>limit)fail(`лимит раздела ${key}`);const ids=new Set<string>();for(const item of o[key] as unknown[]){check(item);const itemId=(item as Obj).id as string;if(ids.has(itemId))fail(`повтор ID в ${key}`);ids.add(itemId);}}
-  const snapshot=o as unknown as BackupV2;validateGraph(snapshot);return {sourceVersion:2,snapshot};
+  const snapshot=o as unknown as BackupV2;
+  if(o.schemaRevision===1){
+    const decisions=[...snapshot.allocations,...snapshot.rules.flatMap(r=>[...r.action.principal.map(p=>p.decision),...(r.action.fee?[r.action.fee]:[])])];
+    if(decisions.some(d=>metadataKeys.some(k=>k in d)||['mandatory','additional'].includes(d.priority??'')||['E12','E13','E14'].includes(d.categoryId??''))||snapshot.localDirectory.some(e=>'fundScope'in e)||snapshot.rules.some(r=>'excludeAmountMinor'in r.conditions))fail('новые поля требуют ревизии 2');
+  }
+  validateGraph(snapshot);return {sourceVersion:2,snapshot};
 }
 export function encodeFinanceBackup(graph:FinanceGraph,legacyPending:LegacyChange[],appVersion:string):string{
-  const snapshot:BackupV2={...graph,format:'home-finances',version:2,schemaRevision:1,catalogRevision:1,appVersion,exportedAt:new Date().toISOString(),legacyPending};
+  const snapshot:BackupV2={...graph,format:'home-finances',version:2,schemaRevision:DATA_REVISION,catalogRevision:CATALOG_REVISION,appVersion,exportedAt:new Date().toISOString(),legacyPending};
   const text=JSON.stringify(snapshot,null,2);decodeFinanceBackup(text);return text;
 }

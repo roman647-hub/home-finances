@@ -6,6 +6,7 @@ import { acknowledgeLegacyChange, readBackupState, type Inspection } from '../st
 import { encodeFinanceBackup, decodeFinanceBackup, MAX_V2_BACKUP_SIZE, type DecodedBackup } from './format';
 import { planFinanceRestore, restoreFinanceBackup } from './restore';
 import { version } from '../../package.json';
+import { prepareTestReset, clearTestData, RESET_CONFIRMATION } from '../storage/test-reset';
 
 export function downloadJSON(text:string,name:string){const url=URL.createObjectURL(new Blob([text],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 export function MigrationGate({inspection,onMigrate,onProblem}:{inspection:Inspection;onMigrate:()=>Promise<void>;onProblem:(message:string)=>void}){
@@ -18,6 +19,7 @@ export function MigrationGate({inspection,onMigrate,onProblem}:{inspection:Inspe
  </section>;
 }
 export function BackupPanel({graph,legacyPending,onChanged,onReviewLegacy}:{graph:FinanceGraph;legacyPending:LegacyChange[];onChanged:()=>Promise<void>;onReviewLegacy:(op:Operation)=>void}){
+ const [resetFingerprint,setResetFingerprint]=useState(''),[resetText,setResetText]=useState(''),[resetConfirmed,setResetConfirmed]=useState(false);
  const [incoming,setIncoming]=useState<DecodedBackup|null>(null),[restoreDeleted,setRestoreDeleted]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const preview=useMemo(()=>{if(!incoming)return null;try{return {plan:planFinanceRestore(incoming,graph,restoreDeleted),error:''};}catch(e){return{plan:null,error:(e as Error).message};}},[incoming,graph,restoreDeleted]);
  const run=async(fn:()=>Promise<unknown>)=>{setBusy(true);setError('');setNotice('');try{await fn();await onChanged();}catch(e){setError((e as Error).message);}finally{setBusy(false);}};
@@ -26,6 +28,11 @@ export function BackupPanel({graph,legacyPending,onChanged,onReviewLegacy}:{grap
   {error&&<p role="alert" className="warning">{error}</p>}{notice&&<p role="status">{notice}</p>}
   <div className="backup-actions"><button className="primary" disabled={busy} onClick={()=>void run(async()=>{const snapshot=await readBackupState();downloadJSON(encodeFinanceBackup(snapshot.graph,snapshot.legacyPending,version),`home-finances-${new Date().toISOString().slice(0,10)}.json`);setNotice('Файл резервной копии подготовлен для скачивания.');})}>Скачать копию</button>
   <label className={`secondary file-button ${busy?'disabled':''}`}>Выбрать копию<input type="file" accept=".json,application/json" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void run(async()=>{if(file.size>MAX_V2_BACKUP_SIZE)throw new Error('Файл больше 32 МБ');setIncoming(decodeFinanceBackup(await file.text()));setRestoreDeleted(false);});}}/></label></div>
+  <details><summary>Очистить тестовые операции и правила</summary><p>Удаляются все операции, их составляющие и связи, правила, квитанции приема и маркеры удаления операций/правил. Справочник счетов, карт и алиасов сохраняется. Сначала скачайте копию и убедитесь, что она сохранена. Старую копию можно будет восстановить явно.</p>
+   <button className="secondary" disabled={busy} onClick={()=>void run(async()=>{const prepared=await prepareTestReset(version);downloadJSON(prepared.backup,`home-finances-before-test-reset-${new Date().toISOString().slice(0,10)}.json`);setResetFingerprint(prepared.fingerprint);setResetConfirmed(false);setResetText('');})}>Скачать копию перед очисткой</button>
+   <label className="checkbox"><input type="checkbox" disabled={!resetFingerprint||busy} checked={resetConfirmed} onChange={e=>setResetConfirmed(e.target.checked)}/>Копия сохранена; удаляются только ненужные тестовые данные</label><label>Введите {RESET_CONFIRMATION}<input aria-label="Подтверждение очистки" value={resetText} disabled={!resetFingerprint||busy} onChange={e=>setResetText(e.target.value)}/></label>
+   <button className="danger-button" disabled={busy||!resetConfirmed||resetText!==RESET_CONFIRMATION} onClick={()=>void run(async()=>{const result=await clearTestData(resetFingerprint,resetText);setResetFingerprint('');setResetText('');setResetConfirmed(false);setIncoming(null);setNotice(`Тестовые операции и правила удалены. Записей справочника сохранено: ${result.directoryKept}.`);})}>Удалить тестовые операции и правила</button>
+  </details>
   {incoming&&<div className="restore-preview"><h3>Копия v{incoming.sourceVersion}: операций {incoming.snapshot.bankOperations.length}</h3>{preview?.error&&<p role="alert" className="warning">{preview.error}</p>}
    {preview?.plan&&<><p>Новых: {preview.plan.saved}. Совпадений: {preview.plan.skipped}. Конфликтов: {preview.plan.conflicts}. Ранее удаленных: {preview.plan.deleted}.</p><p>При конфликтах остаются текущие данные; правила повторно не применяются.</p>{preview.plan.notices.map((n,i)=><p key={i} className="warning">{n}</p>)}</>}
    <label className="checkbox"><input type="checkbox" checked={restoreDeleted} onChange={e=>setRestoreDeleted(e.target.checked)}/>Явно восстановить ранее удаленные записи из этой копии</label>

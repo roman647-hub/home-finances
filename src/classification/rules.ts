@@ -1,5 +1,5 @@
 import { bankLabels } from '../domain.ts';
-import { allocationFromDecision, categories, createPending, eventStatus, normalize, textErrors, validateBundle, validMinor,
+import { allocationFromDecision, categories, createPending, eventStatus, normalize, textErrors, validateBundle, validMinor, legacyTravel, decisionMetadata, validateDecisionMetadata,
   type BankOperation, type ClassificationRule, type DirectoryEntry, type RuleAction, type Allocation, type AccountingEvent, type Decision } from '../accounting/model.ts';
 
 export function stableJSON(value: unknown): string {
@@ -20,6 +20,7 @@ export function matchesRule(rule: ClassificationRule, op: BankOperation, directo
   const c = rule.conditions;
   if (c.bankType && c.bankType !== op.bankType) return false;
   if (c.amountMinor !== undefined && c.amountMinor !== op.amountMinor) return false;
+  if(c.excludeAmountMinor!==undefined&&c.excludeAmountMinor===op.amountMinor)return false;
   if (c.accountMask && c.accountMask !== op.accountMask) return false;
   if (c.accountKind && c.accountKind !== op.accountKind) return false;
   if (c.party) {
@@ -37,6 +38,7 @@ export function matchesRule(rule: ClassificationRule, op: BankOperation, directo
 export function validateDirectory(e: DirectoryEntry, directory: DirectoryEntry[] = []): string[] {
   const errors = [...textErrors(e.label,'Название'),...textErrors(e.alias,'Алиас'),...textErrors(e.canonicalParty,'Контрагент')];
   if (!e.label.trim()) errors.push('Укажите название');
+  if(e.fundScope!==undefined&&(!['fnb','cushion','other','unknown'].includes(e.fundScope)||e.kind!=='account'||e.owner!=='own'))errors.push('Периметр фонда задается только для собственного счета');
   if (e.kind === 'account') {
     if (!e.accountMask || !/^\*\d{4}$/.test(e.accountMask) || !['card','account'].includes(e.accountKind)) errors.push('Укажите маску и вид идентификатора');
     if (e.linkedAccountId) {
@@ -59,6 +61,7 @@ export function validateRule(rule: ClassificationRule, directory: DirectoryEntry
   if (c.party !== undefined && (!c.party.trim() || textErrors(c.party,'Контрагент').length)) errors.push('Проверьте контрагента в условии');
   if (c.bankType && !Object.hasOwn(bankLabels,c.bankType)) errors.push('Проверьте банковский тип');
   if (c.amountMinor !== undefined && !validMinor(c.amountMinor)) errors.push('Проверьте точную сумму условия');
+  if(c.excludeAmountMinor!==undefined&&(!validMinor(c.excludeAmountMinor)||c.excludeAmountMinor===c.amountMinor))errors.push('Проверьте исключенную сумму');
   if (c.accountMask !== undefined && !/^\*\d{4}$/.test(c.accountMask)) errors.push('Проверьте маску условия');
   if (c.accountKind !== undefined && !['card','account','unknown'].includes(c.accountKind)) errors.push('Проверьте вид счета');
   if (c.accountId && !directory.some(e => e.id === c.accountId && e.kind === 'account' && e.confirmed)) errors.push('Нет подтвержденного локального счета');
@@ -74,7 +77,7 @@ export function validateRule(rule: ClassificationRule, directory: DirectoryEntry
   return [...new Set(errors)];
 }
 export function validateDecisionShape(d: Decision): string[] {
-  const errors: string[] = [];
+  const errors: string[] = validateDecisionMetadata(d);
   for (const [k,v] of Object.entries(d)) {
     if (['object','purpose','comment'].includes(k)) {
       if (typeof v !== 'string') errors.push('Некорректный текст действия');
@@ -88,7 +91,7 @@ export function validateDecisionShape(d: Decision): string[] {
   const explicit = Object.keys(d);
   const full = validateBundle({ id:'probe',revision:1,createdAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z', date:'2026-01-01',time:'00:00',bankType:'transfer',amountMinor:1,currency:'RUB',party:null,accountMask:'*9012',accountKind:'unknown',feeMinor:null,direction:'unknown',quality:'reviewed',inputSource:'manual',autoSaved:false },
     { id:'probe',revision:1,createdAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z',bankOperationId:'probe',factRevision:1,mode:'direct',status:probe.classificationStatus,decisionOrigin:'rule',ruleId:null,ruleVersion:null },[probe]);
-  if (explicit.includes('priority') && !['priority','basic','nonessential','unknown','not_applicable'].includes(d.priority!)) errors.push('Некорректная приоритетность');
+  if (explicit.includes('priority') && !['mandatory','additional','priority','basic','nonessential','unknown','not_applicable'].includes(d.priority!)) errors.push('Некорректная приоритетность');
   if (explicit.includes('regularity') && !['recurring','one_off','unknown','not_applicable'].includes(d.regularity!)) errors.push('Некорректная регулярность');
   if (explicit.includes('personal') && !['yes','no','unknown','not_applicable'].includes(d.personal!)) errors.push('Некорректный личный признак');
   if (d.economicType && !['expense','salary','internal_transfer','savings','capital_return','purchase_refund'].includes(d.economicType)) errors.push('Неизвестное назначение');
@@ -118,7 +121,7 @@ export function selectRule(op: BankOperation, rules: ClassificationRule[], direc
   return { rule: conflict ? null : top[0] ?? null, conflict, matching: top };
 }
 export interface ClassifiedBundle { event: AccountingEvent; allocations: Allocation[]; missing: string[]; errors: string[] }
-export function applyAction(op: BankOperation, action?: RuleAction, rule?: ClassificationRule, manual = false): ClassifiedBundle {
+export function applyAction(op: BankOperation, action?: RuleAction, rule?: ClassificationRule, manual = false, directory:DirectoryEntry[]=[]): ClassifiedBundle {
   const pending = createPending(op,manual ? 'manual' : 'rule');
   if (!action) return { ...pending, missing: ['Экономическое назначение'], errors: [] };
   const event = { ...pending.event, decisionOrigin: manual ? 'manual' as const : 'rule' as const,
@@ -133,10 +136,19 @@ export function applyAction(op: BankOperation, action?: RuleAction, rule?: Class
     if (!d.economicType) missing.push(`${component === 'fee' ? 'Комиссия' : `Часть ${index+1}`}: экономическое назначение`);
     if (d.economicType === 'expense' || d.economicType === 'purchase_refund') {
       if (!d.categoryId) missing.push('Статья расхода');
-      for (const [key,label] of [['priority','Приоритетность'],['regularity','Регулярность'],['personal','Личный признак'],['fundingSource','Источник средств']] as const) if (d[key] === undefined) missing.push(label);
+      for (const [key,label] of [['priority','Приоритетность'],['regularity','Регулярность'],['personal','Личный признак']] as const) if (d[key] === undefined) missing.push(label);
+      if(legacyTravel(d))missing.push('Распределите прежнюю общую статью путешествий');
+      if(d.priority==='priority'||d.priority==='basic'||d.priority==='nonessential')missing.push('Выберите приоритетность нового классификатора');
     }
     if (d.economicType && a.direction === 'unknown') missing.push('Направление');
     if (d.economicType === 'internal_transfer' && (!d.fromAccountId || !d.toAccountId)) missing.push('Счета перевода');
+    if(d.economicType==='savings'&&!d.savingsPurpose)missing.push('Назначение накоплений');
+    if(d.economicType==='internal_transfer'&&d.fromAccountId&&d.toAccountId){
+      const from=directory.find(e=>e.id===d.fromAccountId),to=directory.find(e=>e.id===d.toAccountId);
+      if(!from||!to||![from,to].every(e=>e.kind==='account'&&e.accountKind==='account'&&e.enabled&&e.confirmed&&e.owner==='own'))missing.push('Подтвердите собственные счета перевода');
+      if(from?.role==='reserve'&&(!from.fundScope||from.fundScope==='unknown'))missing.push('Уточните периметр резервного счета');
+      if(from?.fundScope==='fnb'&&d.reservePurpose===undefined)missing.push('Назначение перевода из ФНБ');
+    }
     if (d.economicType === 'purchase_refund') missing.push('Связь с исходной покупкой (блок 3)');
     parts.push(a);
   };
@@ -147,7 +159,7 @@ export function applyAction(op: BankOperation, action?: RuleAction, rule?: Class
   return { event, allocations: parts, missing: [...new Set(missing)], errors };
 }
 export function actionFromAllocations(parts: Allocation[]): RuleAction {
-  const decision = (a: Allocation): Decision => ({ economicType:a.economicType,categoryId:a.categoryId,
+  const decision = (a: Allocation): Decision => ({ ...decisionMetadata(a),economicType:a.economicType,categoryId:a.categoryId,
     priority:a.priority,regularity:a.regularity,personal:a.personal,fundingSource:structuredClone(a.fundingSource),
     direction:a.direction,fromAccountId:a.fromAccountId,toAccountId:a.toAccountId,object:a.object,purpose:a.purpose,comment:a.comment });
   const principal = parts.filter(a => a.component === 'principal');
