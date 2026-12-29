@@ -32,3 +32,7 @@ test('a later deletion-service failure rolls the entire batch back',async()=>{
  await assert.rejects(undoSaved(entries,db),/Synthetic/);db.bankOperations.hook('deleting').unsubscribe(fail);assert.equal(await db.bankOperations.count(),2);assert.equal(await db.tombstones.count(),0);assert.equal(((await db.meta.get('receipt:batch:0'))?.value as {state:string}).state,'saved');
  await undoSaved(entries,db);assert.equal(await db.bankOperations.count(),0);
 });
+
+test('non-expense toast shows the economic purpose without irrelevant expense priority',async()=>{
+ const db=await database(),op={...fact(),bankType:'incoming' as const,direction:'in' as const};const result=await intakeOperation(op,{deliveryId:'salary',manual:true,safeToAuto:false,action:{principal:[{amountMinor:null,decision:{economicType:'salary',direction:'in'}}]}},db);assert.equal(result.status,'saved');const entry=savedEntry(await readGraph(db),op.id);assert.equal(entry.category,'Зарплата');assert.equal(entry.priority,'');
+});

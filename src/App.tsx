@@ -28,6 +28,7 @@ export default function App() {
   const [keyboard,setKeyboard]=useState(false);
   const [tab, setTab] = useState<Tab>('scan');
   const [scanView,setScanView]=useState<'home'|'review'>('home');
+  const [automaticIntake,setAutomaticIntake]=useState(false);
   const [operationFilter,setOperationFilter]=useState('all');
   const [editRequested,setEditRequested]=useState<string|null>(null);
   const [graph, setGraph] = useState<FinanceGraph>(emptyGraph);
@@ -138,8 +139,8 @@ export default function App() {
     setResults(rows=>({...rows,[d.id]:result}));
     if(['saved','replayed'].includes(result.status))setDrafts(rows=>rows.filter(v=>v.id!==d.id));
   }
-  async function applyAutomatic(items: Draft[]) {
-    setWorking(true);const savedIds:string[]=[];let failed=false;
+  async function applyAutomatic(items: Draft[],fromIntake=false) {
+    setWorking(true);if(fromIntake)setAutomaticIntake(true);const savedIds:string[]=[];let failed=false;
     try {
       for (const d of items) {
         if (actions[d.id]) continue;
@@ -149,7 +150,7 @@ export default function App() {
         acceptResult(d,result);
       }
     } catch (e) { failed=true;setError(`${messageOf(e)}${savedIds.length?` Уже сохранено: ${savedIds.length}.`:''}`); }
-    finally {try{await finishSaves(savedIds,false,failed);}catch(e){setError(messageOf(e));}setWorking(false);}
+    finally {try{await finishSaves(savedIds,false,failed);}catch(e){setError(messageOf(e));}setWorking(false);if(fromIntake)setAutomaticIntake(false);}
   }
   function intakeDrafts(items: Draft[], source: InputSource, deliveryId: string = crypto.randomUUID()) {
     return items.map((d,i)=>({...d,inputSource:source as Draft['inputSource'],deliveryId:`${deliveryId}:${i}`}));
@@ -163,7 +164,7 @@ export default function App() {
       const items = intakeDrafts(parsed.drafts,deliveryId?'share_text':'text',deliveryId);
       setActions({});setUnknowns({});setReviewed({});setResults({});setDrafts(items); setScanned(true);setScanView('review');setTab('scan');
       if(parsed.skippedSecrets||parsed.skippedNonOperations)setNotice('Небанковские сообщения исключены');
-      void applyAutomatic(items);
+      void applyAutomatic(items,true);
     } catch { setError('Не удалось разобрать ввод. Вставьте только банковские SMS, не более 32 000 символов.'); }
   }
   async function startOCR(batch?: File[], deliveryId?: string) {
@@ -197,7 +198,7 @@ export default function App() {
       setOcrReady(true);
       }
       if (sources.length > 1) setNotice(`Обработано изображений: ${sources.length}. Найдено операций: ${collected.length}. Проверьте каждую и укажите дату.`);
-      await applyAutomatic(collected);
+      await applyAutomatic(collected,true);
     } catch (e) { if (token === run.current) setError(sources.length > 1
       ? `Не удалось обработать изображение ${processingIndex + 1} из ${sources.length}. Последующие изображения не обработаны; уже полученные результаты доступны для проверки. ${messageOf(e)}`
       : messageOf(e)); }
@@ -265,6 +266,7 @@ export default function App() {
   }
   const locked = busy || working || checking || boot !== 'ready' || !storageAvailable;
   const queue=reviewQueue(graph,drafts,results);
+  const reviewing=scanView==='review'&&!automaticIntake&&!busy;
   const groups = [...new Set(drafts.map(d => d.group))];
 
   return <div className={`app ${tab==='storage'?'more-page':''}`}>
@@ -283,7 +285,7 @@ export default function App() {
       {boot === 'error' && <section className="panel"><p>База не изменена. Сохраните имеющиеся копии; очистка данных не требуется.</p><button className="secondary" onClick={()=>location.reload()}>Повторить проверку</button></section>}
       {boot === 'ready' && tab!=='storage' && legacyPending.length>0 && <p className="warning">Есть изменения из старого клиента: {legacyPending.length}. Проверьте раздел «Еще»; текущий учет не изменен.</p>}
       {boot === 'ready' && <div hidden={tab!=='scan'}>
-        <IntakePanel locked={locked} collapsed={scanView==='review'} onManual={addManual} onSelectImage={()=>fileInput.current?.click()} onText={parseText} onImages={async (files, deliveryId) => {
+        <IntakePanel locked={locked} collapsed={reviewing||automaticIntake||busy} onManual={addManual} onSelectImage={()=>fileInput.current?.click()} onText={parseText} onImages={async (files, deliveryId) => {
           if (drafts.length && !window.confirm('Заменить несохраненные результаты распознаванием изображений?')) return;
           setDrafts([]); await startOCR(files, deliveryId);
         }}>
@@ -311,10 +313,10 @@ export default function App() {
             }}>Распознать на устройстве <span aria-hidden="true">→</span></button>}
           <p className="privacy-note"><span aria-hidden="true">◈</span> Изображение не отправляется в интернет и не сохраняется в базе.</p>
         </div></IntakePanel>
-        <section className="review-overview" hidden={scanView!=='home'}><button className="review-compact" onClick={()=>setScanView('review')}><span>Требуют проверки</span><strong>{queue.total}</strong><span aria-hidden="true">›</span></button></section>
-        <section className="results" hidden={scanView!=='review'}>
+        {(automaticIntake||busy)&&<div className="intake-progress" role="status">{busy?`${ocrStatus} · ${progress}%`:'Проверяем операции…'}{busy&&<button className="text-button" onClick={stopOCR}>Отменить</button>}</div>}
+        <section className="review-overview" hidden={reviewing||automaticIntake||busy}><button className="review-compact" onClick={()=>setScanView('review')}><span>Требуют проверки</span><strong>{queue.total}</strong><span aria-hidden="true">›</span></button></section>
+        <section className="results" hidden={!reviewing}>
           <button className="text-button" onClick={()=>setScanView('home')}>← Добавить операции</button>
-          {busy&&<div role="status">{ocrStatus} · {progress}% <button className="text-button" onClick={stopOCR}>Отменить</button></div>}
           <div className="review-links">
           {queue.classification.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('pending');setEditRequested(null);setTab('operations');}}>Ожидают классификации <strong>{queue.classification.length}</strong><span aria-hidden="true">›</span></button>}
           {queue.analytics.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('analytics');setEditRequested(null);setTab('operations');}}>Неполная аналитика <strong>{queue.analytics.length}</strong><span aria-hidden="true">›</span></button>}
