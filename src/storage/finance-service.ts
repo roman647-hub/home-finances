@@ -1,7 +1,7 @@
 import { validateAccountingLinks } from '../accounting/links.ts';
-import { applyAction, matchesRule, selectRule, stableJSON, validateDirectory, validateRule } from '../classification/rules.ts';
+import { applyAction, actionForRule, matchesRule, selectRule, stableJSON, ruleOverlaps, rulePriority, validateDirectory, validateRule } from '../classification/rules.ts';
 import { assertCompatibility, canonicalTables, financeDB, readGraph, type FinanceDB } from './database.ts';
-import { createPending, eventStatus, factMatch, possibleDuplicate, stamp, timestamp, validateBundle,
+import { createPending, eventStatus, factMatch, factFingerprint, possibleDuplicate, stamp, timestamp, validateBundle,
   type BankOperation, type RuleAction, type Allocation, type AccountingEvent, type ClassificationRule,
   type DirectoryEntry, type Tombstone } from '../accounting/model.ts';
 
@@ -9,7 +9,7 @@ const RECEIPT_TTL = 30 * 24 * 60 * 60 * 1000;
 interface Receipt { operationId: string; state: 'saved' | 'cancelled'; expiresAt: number }
 export interface SaveResult {
   status: 'saved' | 'duplicate' | 'review' | 'cancelled' | 'replayed'; operationId?: string; automatic?: boolean;
-  reasons: string[]; duplicateIds?: string[];
+  reasons: string[]; duplicateIds?: string[]; ruleSaved?:boolean; exactDuplicate?:boolean;
 }
 function requireOpen(db: FinanceDB) { if (!db.isOpen()) throw new Error('База не открыта или обновлена в другом окне. Обновите приложение.'); }
 function tombstone(entityType: Tombstone['entityType'], entityId: string, revision: number, match: Tombstone['factMatch'] = null): Tombstone {
@@ -45,7 +45,7 @@ async function putBundle(op: BankOperation, event: AccountingEvent, parts: Alloc
 }
 export async function intakeOperation(op: BankOperation, options: {
   deliveryId: string; safeToAuto: boolean; manual?: boolean; action?: RuleAction; allowDuplicate?: boolean;
-  allowUnknown?: boolean; expectedRule?: { id:string; version:number };
+  allowUnknown?: boolean; rememberRule?:ClassificationRule; expectedRules?:string; expectedRule?: { id:string; version:number };
 }, db = financeDB): Promise<SaveResult> {
   requireOpen(db);
   if (!/^[\w:.-]{1,220}$/.test(options.deliveryId)) throw new Error('Некорректный ID доставки');
@@ -57,14 +57,23 @@ export async function intakeOperation(op: BankOperation, options: {
     const all = await db.bankOperations.toArray(); const tombs = await db.tombstones.toArray();
     const duplicates = all.filter(a => a.id===op.id || possibleDuplicate(a,op));
     const deleted = tombs.filter(t => t.entityType==='bankOperation' && (t.entityId===op.id || (t.factMatch && possibleDuplicate(t.factMatch,op))));
-    if ((duplicates.length || deleted.length) && !options.allowDuplicate) return {status:'duplicate',duplicateIds:[...duplicates.map(d=>d.id),...deleted.map(t=>t.entityId)],reasons:[deleted.length?'Похожая операция была удалена. Повтор требует явного подтверждения.':'Есть возможный дубль. Уточните факт или явно подтвердите отдельную операцию.']};
+    if ((duplicates.length || deleted.length) && !options.allowDuplicate) return {status:'duplicate',exactDuplicate:!deleted.length&&duplicates.some(d=>factFingerprint(d)===factFingerprint(op)),duplicateIds:[...duplicates.map(d=>d.id),...deleted.map(t=>t.entityId)],reasons:[deleted.length?'Похожая операция была удалена. Повтор требует явного подтверждения.':duplicates.some(d=>factFingerprint(d)===factFingerprint(op))?'Операция уже существует':'Есть возможный дубль. Уточните факт или явно подтвердите отдельную операцию.']};
     if (all.some(a=>a.id===op.id) || tombs.some(t=>t.entityType==='bankOperation'&&t.entityId===op.id)) throw new Error('Этот ID уже использован. Для отдельного факта нужен новый ID.');
     const rules = await db.rules.toArray(), directory=await db.localDirectory.toArray();
     const resolution = selectRule(op,rules,directory);
     const automatic = !options.manual;
     if (automatic && (!options.safeToAuto || !resolution.rule || resolution.conflict)) return {status:'review',reasons:[resolution.conflict?'Противоречащие правила: выберите решение.':!resolution.rule?'Нужна классификация или подтвержденное правило.':'Подтвердите неоднозначные банковские поля.']};
     if (options.expectedRule && (!resolution.rule || resolution.rule.id!==options.expectedRule.id || resolution.rule.version!==options.expectedRule.version)) return {status:'review',reasons:['Правило изменилось. Проверьте новое решение.']};
-    const rule = automatic ? resolution.rule! : undefined;
+    let rule = automatic ? resolution.rule! : undefined;
+    if(options.rememberRule){
+      if(!options.manual||options.expectedRules!==stableJSON(rules))throw new Error('Правила изменились. Проверьте решение заново.');
+      const proposed={...options.rememberRule,action:actionForRule(options.rememberRule.action),confirmed:true,enabled:true};
+      if(!op.party||!['payment','sbp_payment','debit'].includes(op.bankType)||op.feeMinor||proposed.action.fee||proposed.action.principal.length!==1||proposed.action.principal[0].amountMinor!==null||proposed.action.principal[0].decision.economicType!=='expense'||stableJSON(proposed.action)!==stableJSON(actionForRule(options.action!))||stableJSON(proposed.conditions)!==stableJSON({party:op.party,bankType:op.bankType}))throw new Error('Для этого решения используйте расширенный редактор правила либо сохраните без правила.');
+      const errors=validateRule(proposed,directory);if(errors.length)throw new Error(errors.join('. '));
+      if(rules.some(r=>r.enabled&&r.confirmed&&ruleOverlaps(r,proposed)&&rulePriority(r)===rulePriority(proposed)&&stableJSON(actionForRule(r.action))!==stableJSON(proposed.action)))throw new Error('Конфликт правил. Операция и правило не сохранены. Снимите флажок либо уточните правило в расширенном редакторе.');
+      rule=rules.find(r=>r.enabled&&r.confirmed&&stableJSON(r.conditions)===stableJSON(proposed.conditions)&&stableJSON(actionForRule(r.action))===stableJSON(proposed.action))??proposed;
+
+    }
     if (rule && (!rule.enabled || !rule.confirmed || !matchesRule(rule,op,directory))) return {status:'review',reasons:['Правило больше не применимо']};
     const action = automatic ? rule!.action : options.action;
     const bundle = action ? applyAction(op,action,rule,!automatic,directory) : {...createPending(op,'manual'),missing:['Экономическое назначение'],errors:[]};
@@ -72,9 +81,10 @@ export async function intakeOperation(op: BankOperation, options: {
       if (automatic) return {status:'review',reasons:bundle.errors};
       throw new Error(bundle.errors.join('. '));
     }
-    if (bundle.missing.length && (automatic || !options.allowUnknown)) return {status:'review',reasons:bundle.missing};
+    if (bundle.missing.length && (automatic || !!options.rememberRule || !options.allowUnknown)) return {status:'review',reasons:bundle.missing};
     const accountingRisks=await terminalPaymentRisks(op,bundle.allocations,all,db);
     if(accountingRisks.length&&!options.allowDuplicate)return {status:'duplicate',duplicateIds:accountingRisks,reasons:['Есть распределенный перевод/снятие и возможный конечный платеж. Автоматический учет остановлен. Сохраните факт в ожидании и проверьте связь либо подтвердите независимую операцию.']};
+    if(options.rememberRule&&rule&&!rules.some(r=>r.id===rule!.id)){if(await db.tombstones.get(`rule:${rule.id}`))throw new Error('ID правила уже использован');await db.rules.add(rule);}
     const fact = {...op,autoSaved:automatic};
     await putBundle(fact,bundle.event,bundle.allocations,db);
     await db.meta.put({key:receiptKey,value:{operationId:fact.id,state:'saved',expiresAt:Date.now()+RECEIPT_TTL} satisfies Receipt});
@@ -85,7 +95,7 @@ export async function intakeOperation(op: BankOperation, options: {
       const oldest = receipts.sort((a,b)=>(a.value as Receipt).expiresAt-(b.value as Receipt).expiresAt).slice(0,receipts.length-1000);
       await db.meta.bulkDelete(oldest.map(r=>r.key));
     }
-    return {status:'saved',operationId:fact.id,automatic,reasons:[]};
+    return {status:'saved',operationId:fact.id,automatic,reasons:[],...(options.rememberRule?{ruleSaved:true}:{})};
   });
 }
 export async function editFinancialOperation(op: BankOperation, expectedRevision: number, action: RuleAction | undefined, options: {allowUnknown:boolean; allowDuplicate?:boolean}, db=financeDB) {
@@ -99,7 +109,7 @@ export async function editFinancialOperation(op: BankOperation, expectedRevision
     if (duplicates&&!options.allowDuplicate) throw new Error('Похожая операция уже существует. Подтвердите отдельный факт.');
     const oldEvent=await db.accountingEvents.where('bankOperationId').equals(op.id).first();
     if (!oldEvent) throw new Error('Нет учетного события');
-    if(oldEvent.mode!=='direct')throw new Error('Сначала подтвердите влияние правки выбранного режима учета');
+    if(oldEvent.mode!=='direct'||oldEvent.funding)throw new Error('Сначала подтвердите влияние правки выбранного режима учета');
     const oldParts=await db.allocations.where('eventId').equals(oldEvent.id).toArray();
     const factChanged=stableJSON(factMatch(existing))!==stableJSON(factMatch(op))||existing.direction!==op.direction;
     const fact={...op,revision:expectedRevision+1,createdAt:existing.createdAt,updatedAt:timestamp(),autoSaved:existing.autoSaved,inputSource:existing.inputSource};
@@ -141,6 +151,7 @@ export async function deleteFinancialOperation(id:string,expectedRevision:number
     const event=await db.accountingEvents.where('bankOperationId').equals(id).first();
     if((await db.accountingLinks.toArray()).some(l=>l.fromOperationId===id||l.toOperationId===id))throw new Error('Есть связанные факты. Сначала подтвердите влияние удаления.');
     if(undoAuto&&(!op.autoSaved||op.revision!==1||!event||event.revision!==1))throw new Error('После автосохранения были правки. Используйте обычное удаление после проверки.');
+    if(event?.funding)throw new Error('Сначала подтвердите влияние удаления на финансирование');
     const parts=event?await db.allocations.where('eventId').equals(event.id).toArray():[];
     const markers=[tombstone('bankOperation',op.id,op.revision,factMatch(op)),...parts.map(a=>tombstone('allocation',a.id,a.revision)),...(event?[tombstone('event',event.id,event.revision)]:[])];
     await db.tombstones.bulkPut(markers);await db.allocations.bulkDelete(parts.map(a=>a.id));

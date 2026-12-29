@@ -48,7 +48,11 @@ export interface Allocation extends Versioned {
   fromAccountId: string | null; toAccountId: string | null; object: string; purpose: string; comment: string;
   decisionOrigin: Origin; ruleId: string | null; ruleVersion: number | null;
 }
+export interface FundingSnapshot {
+ version:1;confirmedAt:string;fromAccountId:string;toAccountId:string;fromRevision:number;toRevision:number;fromRole:Exclude<DirectoryEntry['role'],'unknown'>;fromScope:'fnb';toRole:'current';purpose:ReservePurpose;parts:{allocationId:string;amountMinor:number}[];
+}
 export interface AccountingEvent extends Versioned {
+  funding?:FundingSnapshot;
   bankOperationId: string; factRevision: number; mode: 'direct' | 'allocated_transfer' | 'terminal_payments' | 'cash_pending';
   status: 'pending' | 'partial' | 'confirmed'; decisionOrigin: Origin; ruleId: string | null; ruleVersion: number | null;
 }

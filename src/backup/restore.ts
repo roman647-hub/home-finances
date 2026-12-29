@@ -113,7 +113,7 @@ export async function restoreFinanceBackup(incoming:DecodedBackup,restoreDeleted
     const existing=((await db.meta.get('importedLegacyPending'))?.value??[]) as LegacyChange[];
     for(const c of plan.legacyPending)if(existing.some(e=>e.id===c.id&&stableJSON(e)!==stableJSON(c)))plan.conflicts++;
     await db.meta.put({key:'importedLegacyPending',value:[...existing,...plan.legacyPending.filter(c=>!existing.some(e=>e.id===c.id))]});
-    if(usesLinkAccounting(plan.additions))await protectLinkAccounting(db);
+    if(usesLinkAccounting(plan.additions)||plan.additions.accountingEvents.some(e=>e.funding))await protectLinkAccounting(db);
     return plan;
   });
 }

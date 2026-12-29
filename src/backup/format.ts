@@ -1,3 +1,4 @@
+import { validateFunding } from '../reports/funding.ts';
 import { validateAccountingLinks, usesLinkAccounting } from '../accounting/links.ts';
 import { decodeBackup as decodeV1, MAX_BACKUP_SIZE as MAX_V1 } from '../backup.ts';
 import { graphFromLegacy } from '../storage/database.ts';
@@ -8,7 +9,7 @@ import type { Operation } from '../domain.ts';
 
 export const MAX_V2_BACKUP_SIZE=32*1024*1024;
 export interface BackupV2 extends FinanceGraph {
-  format:'home-finances';version:2;schemaRevision:1|2|3;catalogRevision:1|2;appVersion:string;exportedAt:string;
+  format:'home-finances';version:2;schemaRevision:1|2|3|4;catalogRevision:1|2;appVersion:string;exportedAt:string;
   legacyPending:LegacyChange[];
 }
 export interface DecodedBackup { snapshot:BackupV2; sourceVersion:1|2 }
@@ -73,7 +74,8 @@ function allocation(v:unknown){const required=[...versioned,'eventId','component
   decision(Object.fromEntries([...decisionKeys,...metadataKeys.filter(k=>k in o)].map(k=>[k,o[k]])));one(o.decisionOrigin,origins);nullableId(o.ruleId);if(o.ruleVersion!==null)integer(o.ruleVersion);
   if((o.ruleId===null)!==(o.ruleVersion===null))fail('основание правила');
 }
-function event(v:unknown){const o=obj(v,[...versioned,'bankOperationId','factRevision','mode','status','decisionOrigin','ruleId','ruleVersion']);base(o);id(o.bankOperationId);integer(o.factRevision);
+function event(v:unknown){const required=[...versioned,'bankOperationId','factRevision','mode','status','decisionOrigin','ruleId','ruleVersion'];const o=obj(v,[...required,'funding'],required);
+ if('funding'in o){const f=obj(o.funding,['version','confirmedAt','fromAccountId','toAccountId','fromRevision','toRevision','fromRole','fromScope','toRole','purpose','parts']);one(f.version,[1]);dateTime(f.confirmedAt);id(f.fromAccountId);id(f.toAccountId);integer(f.fromRevision);integer(f.toRevision);one(f.fromRole,['reserve','current','investment','other']);one(f.fromScope,['fnb']);one(f.toRole,['current']);one(f.purpose,['personal','living','repair','other','unknown']);if(!Array.isArray(f.parts)||f.parts.length>30)fail('части финансирования');for(const v of f.parts as unknown[]){const p=obj(v,['allocationId','amountMinor']);id(p.allocationId);if(!validMinor(p.amountMinor))fail('сумма финансирования');}}base(o);id(o.bankOperationId);integer(o.factRevision);
   one(o.mode,['direct','allocated_transfer','terminal_payments','cash_pending']);one(o.status,['confirmed','pending','partial']);one(o.decisionOrigin,origins);nullableId(o.ruleId);if(o.ruleVersion!==null)integer(o.ruleVersion);
   if((o.ruleId===null)!==(o.ruleVersion===null))fail('основание события');
 }
@@ -128,6 +130,7 @@ export function validateGraph(graph:FinanceGraph){
   for(let head=0;head<queue.length;head++){const id=queue[head];visited++;for(const to of edges.get(id)??[]){const n=indegrees.get(to)!-1;indegrees.set(to,n);if(n===0)queue.push(to);}}
   if(visited!==maps.facts.size)fail('цикл связей');
   validateAccountingLinks(graph);
+  validateFunding(graph);
   const activeByType:Record<string,Set<string>>={bankOperation:new Set(maps.facts.keys()),event:new Set(maps.events.keys()),allocation:new Set(maps.parts.keys()),link:new Set(graph.accountingLinks.map(l=>l.id)),rule:new Set(graph.rules.map(r=>r.id)),directory:new Set(maps.directory.keys())};
   for(const t of graph.tombstones)if(activeByType[t.entityType]?.has(t.entityId))fail('активная запись одновременно помечена удаленной');
 }
@@ -136,10 +139,11 @@ export function decodeFinanceBackup(text:string):DecodedBackup{
   let value:unknown;try{value=JSON.parse(text);}catch{fail('некорректный JSON');}
   if((value as Obj)?.version===1){if(size>MAX_V1)fail('копия v1 больше 8 МБ');const graph=graphFromLegacy(decodeV1(text));return {sourceVersion:1,snapshot:{...graph,format:'home-finances',version:2,schemaRevision:1,catalogRevision:1,appVersion:'v1-adapter',exportedAt:new Date().toISOString(),legacyPending:[]}};}
   const keys=['format','version','schemaRevision','catalogRevision','appVersion','exportedAt','bankOperations','accountingEvents','allocations','accountingLinks','localDirectory','rules','tombstones','legacyPending'];
-  const o=obj(value,keys);if(o.format!=='home-finances'||o.version!==2||!((o.schemaRevision===1&&o.catalogRevision===1)||([2,3].includes(o.schemaRevision as number)&&o.catalogRevision===2)))fail('неизвестная версия или ревизия');str(o.appVersion,60);dateTime(o.exportedAt);
+  const o=obj(value,keys);if(o.format!=='home-finances'||o.version!==2||!((o.schemaRevision===1&&o.catalogRevision===1)||([2,3,4].includes(o.schemaRevision as number)&&o.catalogRevision===2)))fail('неизвестная версия или ревизия');str(o.appVersion,60);dateTime(o.exportedAt);
   const sections:[string,number,(v:unknown)=>void][]=[['bankOperations',20000,bank],['accountingEvents',20000,event],['allocations',100000,allocation],['accountingLinks',40000,link],['localDirectory',10000,directory],['rules',10000,rule],['tombstones',100000,tombstone],['legacyPending',20000,legacyChange]];
   for(const [key,limit,check] of sections){if(!Array.isArray(o[key])||(o[key] as unknown[]).length>limit)fail(`лимит раздела ${key}`);const ids=new Set<string>();for(const item of o[key] as unknown[]){check(item);const itemId=(item as Obj).id as string;if(ids.has(itemId))fail(`повтор ID в ${key}`);ids.add(itemId);}}
   const snapshot=o as unknown as BackupV2;
+  if(o.schemaRevision!==4&&snapshot.accountingEvents.some(e=>e.funding))fail('снимок финансирования требует ревизии 4');
   if(o.schemaRevision===1){
     const decisions=[...snapshot.allocations,...snapshot.rules.flatMap(r=>[...r.action.principal.map(p=>p.decision),...(r.action.fee?[r.action.fee]:[])])];
     if(decisions.some(d=>metadataKeys.some(k=>k in d)||['mandatory','additional'].includes(d.priority??'')||['E12','E13','E14'].includes(d.categoryId??''))||snapshot.localDirectory.some(e=>'fundScope'in e)||snapshot.rules.some(r=>'excludeAmountMinor'in r.conditions))fail('новые поля требуют ревизии 2');
@@ -147,6 +151,6 @@ export function decodeFinanceBackup(text:string):DecodedBackup{
   validateGraph(snapshot);return {sourceVersion:2,snapshot};
 }
 export function encodeFinanceBackup(graph:FinanceGraph,legacyPending:LegacyChange[],appVersion:string):string{
-  const snapshot:BackupV2={...graph,format:'home-finances',version:2,schemaRevision:usesLinkAccounting(graph)?3:DATA_REVISION,catalogRevision:CATALOG_REVISION,appVersion,exportedAt:new Date().toISOString(),legacyPending};
+  const snapshot:BackupV2={...graph,format:'home-finances',version:2,schemaRevision:graph.accountingEvents.some(e=>e.funding)?4:usesLinkAccounting(graph)?3:DATA_REVISION,catalogRevision:CATALOG_REVISION,appVersion,exportedAt:new Date().toISOString(),legacyPending};
   const text=JSON.stringify(snapshot,null,2);decodeFinanceBackup(text);return text;
 }

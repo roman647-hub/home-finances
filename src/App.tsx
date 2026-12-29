@@ -1,10 +1,11 @@
+import { ReportsPanel } from './reports/ReportsPanel';
 import { useEffect, useRef, useState } from 'react';
 import { emptyDraft, type Draft } from './domain';
 import { liveQuery } from 'dexie';
-import { emptyGraph, type FinanceGraph, type LegacyChange, type RuleAction, type InputSource } from './accounting/model';
+import { emptyGraph, type FinanceGraph, type LegacyChange, type RuleAction, type InputSource, type ClassificationRule } from './accounting/model';
 import { OperationList } from './accounting/OperationList';
 import { ReviewCard, draftFact } from './classification/ReviewCard';
-import { selectRule } from './classification/rules';
+import { selectRule, stableJSON } from './classification/rules';
 import { RulesPanel } from './classification/RulesPanel';
 import { BackupPanel, MigrationGate } from './backup/BackupPanel';
 import { financeDB, inspectDatabase, openFinanceDatabase, readGraph, legacyChanges, type Inspection } from './storage/database';
@@ -17,7 +18,7 @@ import { reviewQueue } from './accounting/review';
 import { UIIcon } from './UIIcon';
 import { version } from '../package.json';
 
-type Tab = 'scan' | 'operations' | 'rules' | 'storage';
+type Tab = 'scan' | 'operations' | 'reports' | 'rules' | 'storage';
 type InstallEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
 const messageOf = (error: unknown) => error instanceof Error ? error.message : 'Не удалось выполнить действие';
 
@@ -113,22 +114,24 @@ export default function App() {
   }, [file]);
 
   useEffect(()=>{const viewport=window.visualViewport;const update=()=>setKeyboard(!!viewport&&window.innerHeight-viewport.height>150&&document.activeElement?.matches('input,textarea,select')===true);viewport?.addEventListener('resize',update);document.addEventListener('focusin',update);document.addEventListener('focusout',update);return()=>{viewport?.removeEventListener('resize',update);document.removeEventListener('focusin',update);document.removeEventListener('focusout',update);};},[]);
+  useEffect(()=>{if(!notice)return;const id=setTimeout(()=>setNotice(''),2800);return()=>clearTimeout(id);},[notice]);
   function feedback() { setNotice(''); setError(''); }
   function patchDraft(id: string, patch: Partial<Draft>) {
     setDrafts(rows => rows.map(d => d.id === id ? { ...d, ...patch } : d));
   }
   async function applyAutomatic(items: Draft[]) {
-    setWorking(true);
+    setWorking(true);let savedCount=0;
     try {
       for (const d of items) {
         if (actions[d.id]) continue; // An explicit operation decision has priority over rules.
         let fact; try { fact = draftFact(d); } catch { continue; }
         const result = await intakeOperation(fact,{deliveryId:d.deliveryId ?? `manual:${d.id}`,safeToAuto:d.warnings.length===0});
+        if(result.status==='saved')savedCount++;
         setResults(rows => ({...rows,[d.id]:rows[d.id]?.status==='saved'?rows[d.id]:result}));
         if (['saved','replayed'].includes(result.status)) setDrafts(rows=>rows.map(v=>v.id===d.id?{...v,selected:false}:v));
       }
-      await reload();
-    } catch (e) { setError(messageOf(e)); }
+      await reload();if(savedCount)setNotice(items.length===1?'Операция сохранена':`Сохранено операций: ${savedCount}`);
+    } catch (e) { setError(`${messageOf(e)}${savedCount?` Уже сохранено: ${savedCount}.`:''}`); }
     finally { setWorking(false); }
   }
   function intakeDrafts(items: Draft[], source: InputSource, deliveryId: string = crypto.randomUUID()) {
@@ -142,7 +145,7 @@ export default function App() {
       const parsed = parseNotifications(text);
       const items = intakeDrafts(parsed.drafts,deliveryId?'share_text':'text',deliveryId);
       setActions({});setUnknowns({});setReviewed({});setResults({});setDrafts(items); setScanned(true);setScanView('review');setTab('scan');
-      setNotice(`Без OCR. Найдено операций: ${items.length}. Однозначные полные операции с правилом сохраняются автоматически.${parsed.skippedSecrets ? ' Сообщения с кодами исключены.' : ''}${parsed.skippedNonOperations ? ' Неоперационные сообщения исключены.' : ''}`);
+      if(parsed.skippedSecrets||parsed.skippedNonOperations)setNotice('Небанковские сообщения исключены');
       void applyAutomatic(items);
     } catch { setError('Не удалось разобрать ввод. Вставьте только банковские SMS, не более 32 000 символов.'); }
   }
@@ -187,25 +190,25 @@ export default function App() {
     run.current++; setBusy(false); setOcrStatus('');
     await cancelOCR(); setNotice('Распознавание отменено.');
   }
-  async function saveOne(d: Draft, defer = false, explicitAction?: RuleAction) {
+  async function saveOne(d: Draft, defer = false, explicitAction?: RuleAction,rememberRule?:ClassificationRule) {
     if (d.warnings.length && !reviewed[d.id]) throw new Error('Подтвердите проверку неоднозначных банковских полей');
     const fact = draftFact(d);
     fact.quality = 'reviewed';
     const resolution = selectRule(fact,graph.rules,graph.localDirectory);
     const action = defer ? undefined : explicitAction ?? actions[d.id] ?? resolution.rule?.action;
     const result = await intakeOperation(fact,{deliveryId:d.deliveryId??`manual:${d.id}`,safeToAuto:false,manual:true,action,
-      allowUnknown:defer||!!unknowns[d.id],allowDuplicate:d.allowDuplicate});
+      allowUnknown:defer||!!unknowns[d.id],allowDuplicate:d.allowDuplicate,...(rememberRule?{rememberRule,expectedRules:stableJSON(graph.rules)}:{})});
     setResults(rows=>({...rows,[d.id]:result}));
     if (['saved','replayed'].includes(result.status)) setDrafts(rows=>rows.map(v=>v.id===d.id?{...v,selected:false}:v));
     return result;
   }
-  async function saveDrafts(items = drafts.filter(d=>d.selected),defer = false, explicitAction?: RuleAction) {
+  async function saveDrafts(items = drafts.filter(d=>d.selected),defer = false, explicitAction?: RuleAction,rememberRule?:ClassificationRule,previousRuleSaved=false) {
     feedback(); if (!items.length) { setError('Выберите операции для сохранения.'); return; }
     setWorking(true); let saved=0,skipped=0;
     try {
-      for (const d of items) { const result=await saveOne(d,defer,explicitAction); if(result.status==='saved')saved++;else if(result.status==='duplicate'||result.status==='replayed')skipped++; }
-      await reload(); setNotice(`Сохранено: ${saved}.${skipped?` Повторов пропущено: ${skipped}.`:''}`);
-    } catch (e) { await reload(); setError(`${messageOf(e)}${saved?` Уже сохранено: ${saved}.`:''}`); }
+      for (const d of items) { const result=await saveOne(d,defer,explicitAction,rememberRule); if(result.status==='saved')saved++;else if(result.status==='duplicate'||result.status==='replayed')skipped++; }
+      await reload(); if(saved)setNotice(items.length===1?(rememberRule||previousRuleSaved?'Операция и правило сохранены':'Операция сохранена'):`Сохранено операций: ${saved}`);else if(previousRuleSaved)setError('Правило сохранено. Операция не сохранена: проверьте вопросы в карточке. Повторите сохранение операции после уточнения.');else if(skipped)setNotice('Операция уже существует');
+    } catch (e) { await reload(); setError(`${previousRuleSaved?'Правило сохранено. ':''}${messageOf(e)}${saved?` Уже сохранено: ${saved}.`:''}`); }
     finally { setWorking(false); }
   }
   async function undoDraft(draft:Draft) {
@@ -253,7 +256,7 @@ export default function App() {
     <header className="header compact-header"><div className="header-top">
       <a className="brand" href="#" onClick={e=>{e.preventDefault();setTab('scan');setScanView('home');}} aria-label="Домашние финансы — начало"><img src={`${import.meta.env.BASE_URL}icons/logo.svg`} alt="" width="48" height="48"/><span>Домашние финансы<small>powered by Romanenkov N.</small></span></a>
       <button className="settings-button" aria-label="Настройки" onClick={()=>setTab('storage')}><UIIcon name="settings"/></button></div>
-      <div className="header-meta"><span>PWA · {version}</span><span>{online?'Локально':'Без интернета'}</span></div>
+      <div className="header-meta"><span>PWA · {version}</span>{!online&&<span>Без интернета</span>}</div>
     </header>
     <main>
       {updateAvailable && <div className="update-banner" role="status"><div><strong>Доступна новая версия</strong><p>Обновите приложение, чтобы применить исправления. Сохраненные операции останутся в базе.</p></div><button className="primary" disabled={locked} onClick={activateUpdate}>Обновить приложение</button></div>}
@@ -293,18 +296,14 @@ export default function App() {
             }}>Распознать на устройстве <span aria-hidden="true">→</span></button>}
           <p className="privacy-note"><span aria-hidden="true">◈</span> Изображение не отправляется в интернет и не сохраняется в базе.</p>
         </div></IntakePanel>
-        <section className="panel review-overview" hidden={scanView!=='home'}><h2>Требуют проверки {queue.total>0&&<span className="count">{queue.total}</span>}</h2>
-         {!queue.total?<p className="field-note">Нет операций на проверке</p>:<div className="review-links">
-          {queue.intake.length>0&&<button className="text-button" onClick={()=>setScanView('review')}>Результаты приема <strong>{queue.intake.length}</strong><span aria-hidden="true">›</span></button>}
-          {queue.classification.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('pending');setEditRequested(null);setTab('operations');}}>Ожидают классификации <strong>{queue.classification.length}</strong><span aria-hidden="true">›</span></button>}
-          {queue.analytics.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('analytics');setEditRequested(null);setTab('operations');}}>Неполная аналитика <strong>{queue.analytics.length}</strong><span aria-hidden="true">›</span></button>}
-         </div>}
-         {drafts.length>0&&<button className="text-button" onClick={()=>setScanView('review')}>Последний результат приема</button>}
-        </section>
+        <section className="review-overview" hidden={scanView!=='home'}><button className="review-compact" onClick={()=>setScanView('review')}><span>Требуют проверки</span><strong>{queue.total}</strong><span aria-hidden="true">›</span></button></section>
         <section className="results" hidden={scanView!=='review'}>
           <button className="text-button" onClick={()=>setScanView('home')}>← Добавить операции</button>
           {busy&&<div role="status">{ocrStatus} · {progress}% <button className="text-button" onClick={stopOCR}>Отменить</button></div>}
-          <div className="section-heading"><h2>Проверка операций {drafts.length > 0 && <span className="count">{drafts.length}</span>}</h2></div>
+          <div className="review-links">
+          {queue.classification.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('pending');setEditRequested(null);setTab('operations');}}>Ожидают классификации <strong>{queue.classification.length}</strong><span aria-hidden="true">›</span></button>}
+          {queue.analytics.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('analytics');setEditRequested(null);setTab('operations');}}>Неполная аналитика <strong>{queue.analytics.length}</strong><span aria-hidden="true">›</span></button>}
+          </div><div className="section-heading"><h2>Проверка операций {drafts.length > 0 && <span className="count">{drafts.length}</span>}</h2></div>
           {drafts.length === 0 && <div className="empty"><span aria-hidden="true">≋</span><h3>{scanned ? 'Не удалось выделить операции' : 'Здесь появятся операции'}</h3><p>После распознавания проверьте сумму, получателя, карту и дату. Полные однозначные операции с подтвержденным правилом сохраняются автоматически; остальные требуют проверки.</p></div>}
           <fieldset disabled={locked} className="plain-fieldset">
             {groups.map(group => <section key={group} className="draft-group">
@@ -315,17 +314,18 @@ export default function App() {
                 action={actions[draft.id]} onAction={action=>setActions(rows=>({...rows,[draft.id]:action}))}
                 allowUnknown={!!unknowns[draft.id]} onAllowUnknown={value=>setUnknowns(rows=>({...rows,[draft.id]:value}))}
                 reviewed={!!reviewed[draft.id]} onReviewed={value=>setReviewed(rows=>({...rows,[draft.id]:value}))}
-                onPatch={patch=>patchDraft(draft.id,patch)} onSave={()=>void saveDrafts([draft])} onDefer={()=>void saveDrafts([draft],true)}
-                onRulesSaved={action=>{void reload();void saveDrafts([draft],false,action);}} result={results[draft.id]} onUndo={()=>void undoDraft(draft)} onEdit={id=>{setEditRequested(id);setTab('operations');}}/>)}
+                onPatch={patch=>patchDraft(draft.id,patch)} onSave={rule=>void saveDrafts([draft],false,undefined,rule)} onDefer={()=>void saveDrafts([draft],true)}
+                onRulesSaved={action=>{void reload();void saveDrafts([draft],false,action,undefined,true);}} result={results[draft.id]} onUndo={()=>void undoDraft(draft)} onEdit={id=>{setEditRequested(id);setTab('operations');}}/>)}
             </section>)}
           </fieldset>
           <button className="text-button add-manual" disabled={locked} onClick={addManual}>+ Добавить вручную</button>
           {drafts.length > 0 && <button className="secondary" disabled={locked} onClick={()=>void applyAutomatic(drafts)}>Проверить и применить правила</button>}
-          {drafts.length > 0 && <div className="save-bar"><span>Выбрано: {drafts.filter(d => d.selected).length}</span><button className="primary" disabled={locked || !storageAvailable} onClick={()=>void saveDrafts()}>{working ? 'Сохраняем…' : 'Сохранить выбранные'}</button></div>}
+          {drafts.filter(d=>!['saved','replayed'].includes(results[d.id]?.status)).length > 1 && <div className="save-bar"><span>Выбрано: {drafts.filter(d => d.selected).length}</span><button className="primary" disabled={locked || !storageAvailable} onClick={()=>void saveDrafts()}>{working ? 'Сохраняем…' : 'Сохранить выбранные'}</button></div>}
         </section>
       </div>}
 
       {boot === 'ready' && tab === 'operations' && <OperationList key={`${editRequested??'list'}:${operationFilter}`} initialFilter={operationFilter} initialEditId={editRequested} graph={graph} onChanged={reload} onAdd={()=>{setTab('scan');setScanView('home');}}/>}
+      {boot === 'ready' && <div hidden={tab!=='reports'}><ReportsPanel graph={graph} onChanged={reload} onEdit={id=>{setOperationFilter('all');setEditRequested(id);setTab('operations');}}/></div>}
       {boot === 'ready' && tab === 'rules' && <RulesPanel graph={graph} onChanged={reload}/>}
 
       {boot === 'ready' && tab === 'storage' && <div className="more-content">
@@ -342,6 +342,6 @@ export default function App() {
       </div>}
 
     </main>
-    <nav className="bottom-nav" hidden={keyboard} aria-label="Разделы">{([['scan','Ввод'],['operations','Операции'],['rules','Правила'],['storage','Еще']] as const).map(([id,title])=><button key={id} disabled={boot!=='ready'} aria-current={tab===id?'page':undefined} onClick={()=>{setEditRequested(null);setOperationFilter('all');if(id==='scan')setScanView('home');setTab(id);feedback();}}><UIIcon name={id}/><span>{title}</span></button>)}</nav>
+    <nav className="bottom-nav" hidden={keyboard} aria-label="Разделы">{([['scan','Ввод'],['operations','Операции'],['reports','Отчеты'],['rules','Правила'],['storage','Еще']] as const).map(([id,title])=><button key={id} disabled={boot!=='ready'} aria-current={tab===id?'page':undefined} onClick={()=>{setEditRequested(null);setOperationFilter('all');if(id==='scan')setScanView('home');setTab(id);feedback();}}><UIIcon name={id}/><span>{title}</span></button>)}</nav>
   </div>;
 }

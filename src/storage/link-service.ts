@@ -12,11 +12,11 @@ export type LinkCommand=
  |{kind:'unlink';operationId:string}
  |{kind:'delete';operationId:string;revision:number}
  |{kind:'edit';operation:BankOperation;revision:number;action:RuleAction|undefined;allowUnknown:boolean;allowDuplicate?:boolean};
-export interface LinkPlan {command:LinkCommand;fingerprint:string;before:{expense:number;salary:number};after:{expense:number;salary:number}|null;affected:string[];linkCount:number;dates:string[];primaryDate?:string}
+export interface LinkPlan {command:LinkCommand;fingerprint:string;before:{expense:number;salary:number};after:{expense:number;salary:number}|null;affected:string[];linkCount:number;dates:string[];primaryDate?:string;fundingImpact:{date:string;amountMinor:number}[]}
 const totals=(g:FinanceGraph)=>effectiveParts(g).reduce((s,a)=>{const expense=s.expense+a.expenseEffectMinor,salary=s.salary+a.salaryEffectMinor;if(!Number.isSafeInteger(expense)||!Number.isSafeInteger(salary))throw new Error('Итог превышает точный диапазон целых копеек');return {expense,salary};},{expense:0,salary:0});
 function eventFor(g:FinanceGraph,id:string){const e=g.accountingEvents.find(e=>e.bankOperationId===id);if(!e)throw new Error('Операция уже удалена');return e;}
 function factFor(g:FinanceGraph,id:string){const f=g.bankOperations.find(f=>f.id===id);if(!f)throw new Error('Банковский факт уже удален');return f;}
-function changeParts(g:FinanceGraph,id:string,parts:Allocation[]){const e=eventFor(g,id);e.revision++;e.updatedAt=timestamp();e.status=eventStatus(parts);e.decisionOrigin='manual';e.ruleId=null;e.ruleVersion=null;g.allocations=[...g.allocations.filter(a=>a.eventId!==e.id),...parts];}
+function changeParts(g:FinanceGraph,id:string,parts:Allocation[]){const e=eventFor(g,id);delete e.funding;e.revision++;e.updatedAt=timestamp();e.status=eventStatus(parts);e.decisionOrigin='manual';e.ruleId=null;e.ruleVersion=null;g.allocations=[...g.allocations.filter(a=>a.eventId!==e.id),...parts];}
 function reset(g:FinanceGraph,id:string){const f=factFor(g,id),e=eventFor(g,id);const old=partsFor(g,id);const next=old.map(a=>({...allocationFromDecision(e.id,a.amountMinor,a.component,{},'manual'),id:a.id,revision:a.revision+1,createdAt:a.createdAt,updatedAt:timestamp(),direction:f.direction}));e.mode=f.bankType==='withdrawal'?'cash_pending':'direct';changeParts(g,id,next);}
 function markLinkDeleted(g:FinanceGraph,id:string){const l=g.accountingLinks.find(l=>l.id===id);if(!l)return;g.tombstones.push({id:`link:${l.id}`,entityType:'link',entityId:l.id,revision:l.revision,deletedAt:timestamp(),factMatch:null});g.accountingLinks=g.accountingLinks.filter(l=>l.id!==id);}
 function invalidate(g:FinanceGraph,id:string){const affected=connectedFacts(g,id);for(const l of [...g.accountingLinks])if(affected.includes(l.fromOperationId))markLinkDeleted(g,l.id);for(const factId of affected)reset(g,factId);return affected;}
@@ -71,7 +71,7 @@ export async function prepareLinkChange(command:LinkCommand,db=financeDB):Promis
   if(!mutation)decodeFinanceBackup(encodeFinanceBackup(next,[],'links-preview'));
   const id=command.kind==='transfer'?command.ownerId:command.kind==='terminal'||command.kind==='mode'?command.parentId:command.kind==='refund'?command.refundId:command.kind==='edit'?command.operation.id:command.operationId;
   const affected=[...new Set([...connectedFacts(state.graph,id),...connectedFacts(next,id)])];
-  return {command,primaryDate:command.kind==='transfer'?factFor(next,command.ownerId).date:undefined,fingerprint:stableJSON(state),before:totals(state.graph),after:mutation?null:totals(next),affected,linkCount:state.graph.accountingLinks.filter(l=>affected.includes(l.fromOperationId)||affected.includes(l.toOperationId)).length,dates:affected.map(id=>`${factFor(next,id).date} ${factFor(next,id).time}`)};
+  return {command,fundingImpact:state.graph.accountingEvents.filter(e=>e.funding&&affected.includes(e.bankOperationId)).map(e=>({date:factFor(state.graph,e.bankOperationId).date,amountMinor:e.funding!.parts.reduce((s,p)=>s+p.amountMinor,0)})),primaryDate:command.kind==='transfer'?factFor(next,command.ownerId).date:undefined,fingerprint:stableJSON(state),before:totals(state.graph),after:mutation?null:totals(next),affected,linkCount:state.graph.accountingLinks.filter(l=>affected.includes(l.fromOperationId)||affected.includes(l.toOperationId)).length,dates:affected.map(id=>`${factFor(next,id).date} ${factFor(next,id).time}`)};
  });
 }
 export async function commitLinkChange(plan:LinkPlan,db:FinanceDB=financeDB){
