@@ -3,7 +3,7 @@ export const files = [
   '.gitignore', 'README.md', 'package.json', 'package-lock.json',
   'tsconfig.json', 'vite.config.ts', 'index.html', 'playwright.config.ts',
   '.github/workflows/deploy.yml',
-  'src/UIIcon.tsx', 'src/accounting/review.ts',
+  'src/save-feedback.ts', 'src/SaveToast.tsx', 'src/UIIcon.tsx', 'src/accounting/review.ts',
   'public/icons/logo.svg', 'public/icons/icon-192.png', 'public/icons/icon-512.png',
   'public/icons/maskable-192.png', 'public/icons/maskable-512.png', 'public/icons/apple-touch-icon-180.png',
   'src/App.tsx', 'src/backup.ts', 'src/domain.ts', 'src/main.tsx',
@@ -27,6 +27,6 @@ export const files = [
   'docs/block1-acceptance.md',
   'docs/offline-tools.md',
   'src/reports/period.ts', 'src/reports/projection.ts', 'src/reports/funding.ts', 'src/reports/csv.ts', 'src/reports/ReportsPanel.tsx',
-  'tests/report-fixture.ts', 'tests/reports.test.ts', 'tests/save-with-rule.test.ts', 'tests/e2e/stage4.spec.ts',
-  'docs/csv-contract.md', 'docs/stage4-acceptance.md',
+  'tests/report-fixture.ts', 'tests/reports.test.ts', 'tests/save-feedback.test.ts', 'tests/save-with-rule.test.ts', 'tests/e2e/save-feedback.spec.ts', 'tests/e2e/stage4.spec.ts',
+  'docs/ui-050-acceptance.md', 'docs/csv-contract.md', 'docs/stage4-acceptance.md',
 ];

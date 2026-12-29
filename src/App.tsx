@@ -1,3 +1,5 @@
+import { SaveToast } from './SaveToast';
+import { savedEntry, undoSaved, type SaveFeedback } from './save-feedback';
 import { ReportsPanel } from './reports/ReportsPanel';
 import { useEffect, useRef, useState } from 'react';
 import { emptyDraft, type Draft } from './domain';
@@ -9,7 +11,7 @@ import { selectRule, stableJSON } from './classification/rules';
 import { RulesPanel } from './classification/RulesPanel';
 import { BackupPanel, MigrationGate } from './backup/BackupPanel';
 import { financeDB, inspectDatabase, openFinanceDatabase, readGraph, legacyChanges, type Inspection } from './storage/database';
-import { intakeOperation, deleteFinancialOperation, type SaveResult } from './storage/finance-service';
+import { intakeOperation, type SaveResult } from './storage/finance-service';
 import { IntakePanel } from './IntakePanel';
 import { parseNotifications } from './parser';
 import { cancelOCR, recognize, warmupOCR } from './ocr';
@@ -36,8 +38,13 @@ export default function App() {
   const [actions, setActions] = useState<Record<string, RuleAction>>({});
   const [unknowns, setUnknowns] = useState<Record<string, boolean>>({});
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
-  const [results, setResults] = useState<Record<string, SaveResult>>({});
-  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [results, setResultState] = useState<Record<string, SaveResult>>({});
+  const resultRows=useRef(results);
+  function setResults(update:Record<string,SaveResult>|((rows:Record<string,SaveResult>)=>Record<string,SaveResult>)){const next=typeof update==='function'?update(resultRows.current):update;resultRows.current=next;setResultState(next);}
+  const [drafts, setDraftState] = useState<Draft[]>([]);
+  const draftRows=useRef(drafts);
+  function setDrafts(update:Draft[]|((rows:Draft[])=>Draft[])){const next=typeof update==='function'?update(draftRows.current):update;draftRows.current=next;setDraftState(next);}
+  const [saveFeedback,setSaveFeedback]=useState<SaveFeedback|null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState('');
   const [busy, setBusy] = useState(false);
@@ -45,7 +52,9 @@ export default function App() {
   const [progress, setProgress] = useState(0);
   const [ocrStatus, setOcrStatus] = useState('');
   const [notice, setNotice] = useState('');
-  const [error, setError] = useState('');
+  const [error,setErrorState]=useState('');
+  const currentError=useRef(error);
+  function setError(message:string){currentError.current=message;setErrorState(message);}
   const [scanned, setScanned] = useState(false);
   const [cached, setCached] = useState(false);
   const [ocrReady, setOcrReady] = useState(false);
@@ -66,6 +75,7 @@ export default function App() {
     const imported = ((await financeDB.meta.get('importedLegacyPending'))?.value ?? []) as LegacyChange[];
     const merged = new Map(imported.map(c => [c.id,c])); for (const c of changes) merged.set(c.id,c);
     setLegacyPending([...merged.values()]);
+    return next;
   };
   async function finishMigration() {
     try { await openFinanceDatabase(financeDB,true,inspection?.legacy); await reload(); setStorageAvailable(true); setBoot('ready'); }
@@ -119,20 +129,27 @@ export default function App() {
   function patchDraft(id: string, patch: Partial<Draft>) {
     setDrafts(rows => rows.map(d => d.id === id ? { ...d, ...patch } : d));
   }
+  async function finishSaves(savedIds:string[],ruleSaved=false,failed=false) {
+    const next=await reload();if(!next)return;
+    if(savedIds.length){setNotice('');setSaveFeedback({key:crypto.randomUUID(),entries:savedIds.map(id=>savedEntry(next,id)),ruleSaved});}
+    if(!failed&&!currentError.current&&(savedIds.length>0||Object.values(resultRows.current).some(r=>r.status==='replayed'))&&reviewQueue(next,draftRows.current,resultRows.current).total===0){setScanView('home');setTab('scan');}
+  }
+  function acceptResult(d:Draft,result:SaveResult){
+    setResults(rows=>({...rows,[d.id]:result}));
+    if(['saved','replayed'].includes(result.status))setDrafts(rows=>rows.filter(v=>v.id!==d.id));
+  }
   async function applyAutomatic(items: Draft[]) {
-    setWorking(true);let savedCount=0;
+    setWorking(true);const savedIds:string[]=[];let failed=false;
     try {
       for (const d of items) {
-        if (actions[d.id]) continue; // An explicit operation decision has priority over rules.
+        if (actions[d.id]) continue;
         let fact; try { fact = draftFact(d); } catch { continue; }
         const result = await intakeOperation(fact,{deliveryId:d.deliveryId ?? `manual:${d.id}`,safeToAuto:d.warnings.length===0});
-        if(result.status==='saved')savedCount++;
-        setResults(rows => ({...rows,[d.id]:rows[d.id]?.status==='saved'?rows[d.id]:result}));
-        if (['saved','replayed'].includes(result.status)) setDrafts(rows=>rows.map(v=>v.id===d.id?{...v,selected:false}:v));
+        if(result.status==='saved'&&result.operationId)savedIds.push(result.operationId);
+        acceptResult(d,result);
       }
-      await reload();if(savedCount)setNotice(items.length===1?'Операция сохранена':`Сохранено операций: ${savedCount}`);
-    } catch (e) { setError(`${messageOf(e)}${savedCount?` Уже сохранено: ${savedCount}.`:''}`); }
-    finally { setWorking(false); }
+    } catch (e) { failed=true;setError(`${messageOf(e)}${savedIds.length?` Уже сохранено: ${savedIds.length}.`:''}`); }
+    finally {try{await finishSaves(savedIds,false,failed);}catch(e){setError(messageOf(e));}setWorking(false);}
   }
   function intakeDrafts(items: Draft[], source: InputSource, deliveryId: string = crypto.randomUUID()) {
     return items.map((d,i)=>({...d,inputSource:source as Draft['inputSource'],deliveryId:`${deliveryId}:${i}`}));
@@ -198,23 +215,21 @@ export default function App() {
     const action = defer ? undefined : explicitAction ?? actions[d.id] ?? resolution.rule?.action;
     const result = await intakeOperation(fact,{deliveryId:d.deliveryId??`manual:${d.id}`,safeToAuto:false,manual:true,action,
       allowUnknown:defer||!!unknowns[d.id],allowDuplicate:d.allowDuplicate,...(rememberRule?{rememberRule,expectedRules:stableJSON(graph.rules)}:{})});
-    setResults(rows=>({...rows,[d.id]:result}));
-    if (['saved','replayed'].includes(result.status)) setDrafts(rows=>rows.map(v=>v.id===d.id?{...v,selected:false}:v));
+    acceptResult(d,result);
     return result;
   }
   async function saveDrafts(items = drafts.filter(d=>d.selected),defer = false, explicitAction?: RuleAction,rememberRule?:ClassificationRule,previousRuleSaved=false) {
     feedback(); if (!items.length) { setError('Выберите операции для сохранения.'); return; }
-    setWorking(true); let saved=0,skipped=0;
+    setWorking(true);const savedIds:string[]=[];let failed=false,ruleSaved=previousRuleSaved;
     try {
-      for (const d of items) { const result=await saveOne(d,defer,explicitAction,rememberRule); if(result.status==='saved')saved++;else if(result.status==='duplicate'||result.status==='replayed')skipped++; }
-      await reload(); if(saved)setNotice(items.length===1?(rememberRule||previousRuleSaved?'Операция и правило сохранены':'Операция сохранена'):`Сохранено операций: ${saved}`);else if(previousRuleSaved)setError('Правило сохранено. Операция не сохранена: проверьте вопросы в карточке. Повторите сохранение операции после уточнения.');else if(skipped)setNotice('Операция уже существует');
-    } catch (e) { await reload(); setError(`${previousRuleSaved?'Правило сохранено. ':''}${messageOf(e)}${saved?` Уже сохранено: ${saved}.`:''}`); }
-    finally { setWorking(false); }
+      for(const d of items){const result=await saveOne(d,defer,explicitAction,rememberRule);if(result.status==='saved'&&result.operationId){savedIds.push(result.operationId);ruleSaved ||= !!result.ruleSaved;}}
+      if(!savedIds.length&&previousRuleSaved){failed=true;setError('Правило сохранено. Операция не сохранена: проверьте вопросы в карточке. Повторите сохранение операции после уточнения.');}
+    } catch(e){failed=true;setError(`${ruleSaved?'Правило сохранено. ':''}${messageOf(e)}${savedIds.length?` Уже сохранено: ${savedIds.length}.`:''}`);}
+    finally {try{await finishSaves(savedIds,ruleSaved,failed);}catch(e){setError(messageOf(e));}setWorking(false);}
   }
-  async function undoDraft(draft:Draft) {
-    const result=results[draft.id];if(!result?.operationId)return;
-    feedback();setWorking(true);
-    try {const fact=await financeDB.bankOperations.get(result.operationId);if(!fact)throw new Error('Операция уже удалена');await deleteFinancialOperation(fact.id,fact.revision,true);setResults(rows=>({...rows,[draft.id]:{status:'cancelled',reasons:[]}}));await reload();setNotice('Автосохранение отменено.');}
+  async function undoFeedback(){
+    const current=saveFeedback;if(!current)return;setWorking(true);
+    try{await undoSaved(current.entries);setSaveFeedback(value=>value?.key===current.key?null:value);await reload();setNotice('Сохранение отменено.');}
     catch(e){setError(messageOf(e));}finally{setWorking(false);}
   }
   async function prepareOffline() {
@@ -304,7 +319,7 @@ export default function App() {
           {queue.classification.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('pending');setEditRequested(null);setTab('operations');}}>Ожидают классификации <strong>{queue.classification.length}</strong><span aria-hidden="true">›</span></button>}
           {queue.analytics.length>0&&<button className="text-button" onClick={()=>{setOperationFilter('analytics');setEditRequested(null);setTab('operations');}}>Неполная аналитика <strong>{queue.analytics.length}</strong><span aria-hidden="true">›</span></button>}
           </div><div className="section-heading"><h2>Проверка операций {drafts.length > 0 && <span className="count">{drafts.length}</span>}</h2></div>
-          {drafts.length === 0 && <div className="empty"><span aria-hidden="true">≋</span><h3>{scanned ? 'Не удалось выделить операции' : 'Здесь появятся операции'}</h3><p>После распознавания проверьте сумму, получателя, карту и дату. Полные однозначные операции с подтвержденным правилом сохраняются автоматически; остальные требуют проверки.</p></div>}
+          {queue.total === 0 && <div className="empty"><span aria-hidden="true">≋</span><h3>{scanned ? 'Не удалось выделить операции' : 'Здесь появятся операции'}</h3><p>После распознавания проверьте сумму, получателя, карту и дату. Полные однозначные операции с подтвержденным правилом сохраняются автоматически; остальные требуют проверки.</p></div>}
           <fieldset disabled={locked} className="plain-fieldset">
             {groups.map(group => <section key={group} className="draft-group">
               <div className="group-heading"><strong>{group}</strong><label>Дата для этой группы<input type="date" aria-label={`Дата группы: ${group}`} onChange={e => {
@@ -315,7 +330,7 @@ export default function App() {
                 allowUnknown={!!unknowns[draft.id]} onAllowUnknown={value=>setUnknowns(rows=>({...rows,[draft.id]:value}))}
                 reviewed={!!reviewed[draft.id]} onReviewed={value=>setReviewed(rows=>({...rows,[draft.id]:value}))}
                 onPatch={patch=>patchDraft(draft.id,patch)} onSave={rule=>void saveDrafts([draft],false,undefined,rule)} onDefer={()=>void saveDrafts([draft],true)}
-                onRulesSaved={action=>{void reload();void saveDrafts([draft],false,action,undefined,true);}} result={results[draft.id]} onUndo={()=>void undoDraft(draft)} onEdit={id=>{setEditRequested(id);setTab('operations');}}/>)}
+                onRulesSaved={action=>{void reload();void saveDrafts([draft],false,action,undefined,true);}} result={results[draft.id]}/>)}
             </section>)}
           </fieldset>
           <button className="text-button add-manual" disabled={locked} onClick={addManual}>+ Добавить вручную</button>
@@ -324,12 +339,12 @@ export default function App() {
         </section>
       </div>}
 
-      {boot === 'ready' && tab === 'operations' && <OperationList key={`${editRequested??'list'}:${operationFilter}`} initialFilter={operationFilter} initialEditId={editRequested} graph={graph} onChanged={reload} onAdd={()=>{setTab('scan');setScanView('home');}}/>}
-      {boot === 'ready' && <div hidden={tab!=='reports'}><ReportsPanel graph={graph} onChanged={reload} onEdit={id=>{setOperationFilter('all');setEditRequested(id);setTab('operations');}}/></div>}
-      {boot === 'ready' && tab === 'rules' && <RulesPanel graph={graph} onChanged={reload}/>}
+      {boot === 'ready' && tab === 'operations' && <OperationList key={`${editRequested??'list'}:${operationFilter}`} initialFilter={operationFilter} initialEditId={editRequested} graph={graph} onChanged={async()=>{await reload();}} onAdd={()=>{setTab('scan');setScanView('home');}}/>}
+      {boot === 'ready' && <div hidden={tab!=='reports'}><ReportsPanel graph={graph} onChanged={async()=>{await reload();}} onEdit={id=>{setOperationFilter('all');setEditRequested(id);setTab('operations');}}/></div>}
+      {boot === 'ready' && tab === 'rules' && <RulesPanel graph={graph} onChanged={async()=>{await reload();}}/>}
 
       {boot === 'ready' && tab === 'storage' && <div className="more-content">
-        <BackupPanel graph={graph} legacyPending={legacyPending} onChanged={reload}/>
+        <BackupPanel graph={graph} legacyPending={legacyPending} onChanged={async()=>{await reload();}}/>
         <details className="diagnostics"><summary><UIIcon name="settings"/><span>Диагностика</span><span className="diagnostic-chevron">›</span></summary><div>
           <div className="status-row"><span>Файлы приложения и OCR</span><strong>{cached ? 'Сохранены' : 'Нужна проверка'}</strong></div>
           <div className="status-row"><span>Проверка запуска OCR</span><strong>{ocrReady ? 'Выполнена' : 'Не выполнена'}</strong></div>
@@ -342,6 +357,7 @@ export default function App() {
       </div>}
 
     </main>
+    {saveFeedback&&<SaveToast value={saveFeedback} working={working} onUndo={()=>void undoFeedback()} onHide={()=>setSaveFeedback(null)}/>}
     <nav className="bottom-nav" hidden={keyboard} aria-label="Разделы">{([['scan','Ввод'],['operations','Операции'],['reports','Отчеты'],['rules','Правила'],['storage','Еще']] as const).map(([id,title])=><button key={id} disabled={boot!=='ready'} aria-current={tab===id?'page':undefined} onClick={()=>{setEditRequested(null);setOperationFilter('all');if(id==='scan')setScanView('home');setTab(id);feedback();}}><UIIcon name={id}/><span>{title}</span></button>)}</nav>
   </div>;
 }
