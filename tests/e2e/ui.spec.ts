@@ -1,4 +1,5 @@
-import {version} from '../../package.json';
+import {readFileSync} from 'node:fs';
+const {version}=JSON.parse(readFileSync(new URL('../../package.json',import.meta.url),'utf8'));
 import {test,expect,type Page} from '@playwright/test';
 const text='28 декабря 2026\nОплата 125,50р Карта*9012 Синтетический магазин Баланс 1000р 12:34';
 async function read(page:Page,store:string){return page.evaluate(async store=>{const db=await new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open('home-finances-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});const tx=db.transaction(store);const values=await new Promise<any[]>((resolve,reject)=>{const r=tx.objectStore(store).getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});db.close();return values;},store);}
@@ -9,7 +10,7 @@ test('compact home has four working tabs, original logo, correct version and no 
  await expect(page.locator('.header-meta')).toContainText(version);await expect(page.locator('.brand small')).toHaveText('powered by Romanenkov N.');await expect(page.locator('.brand img')).toHaveAttribute('src',/icons\/logo.svg$/);expect(await page.locator('.bottom-nav button').count()).toBe(4);await expect(page.getByRole('button',{name:'Отчеты',exact:true})).toHaveCount(0);
  for(const name of ['Вставить SMS','Выбрать скриншот','+ Добавить вручную'])expect(await page.getByRole('button',{name,exact:true}).evaluate(e=>e.getBoundingClientRect().bottom<innerHeight-70)).toBe(true);
  await page.screenshot({path:'test-results/ui-030-home.png',fullPage:true});await page.getByRole('button',{name:'Вставить SMS',exact:true}).click();await expect(page.locator('#sms-text')).toBeFocused();expect(await page.evaluate(()=>(window as any).__clipboardReads)).toBe(0);
- await page.getByRole('button',{name:'Еще',exact:true}).click();await expect(page.getByRole('heading',{name:'Настройки и хранение'})).toBeVisible();await page.getByRole('button',{name:'Операции',exact:true}).click();await expect(page.getByRole('heading',{name:'Сохраненные записи'})).toBeVisible();
+ await page.getByRole('button',{name:'Еще',exact:true}).click();await expect(page.getByRole('heading',{name:'Управление данными'})).toBeVisible();await page.getByRole('button',{name:'Операции',exact:true}).click();await expect(page.getByRole('heading',{name:'Сохраненные записи'})).toBeVisible();
  await page.setViewportSize({width:360,height:800});await page.addStyleTag({content:'html{font-size:20px}button,input,select{font-size:20px!important}'});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 
