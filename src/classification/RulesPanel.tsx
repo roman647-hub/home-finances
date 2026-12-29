@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { bankLabels, parseAmount, money } from '../domain';
-import { bankDirection, stamp, type ClassificationRule, type DirectoryEntry, type FinanceGraph, type RuleConditions, type RuleAction, type BankOperation, type Decision } from '../accounting/model';
+import { categories, categoryLabel, economicLabels, normalize, bankDirection, stamp, type ClassificationRule, type DirectoryEntry, type FinanceGraph, type RuleConditions, type RuleAction, type BankOperation, type Decision } from '../accounting/model';
 import { actionForRule, applyAction, matchesRule, ruleOverlaps, validateRule, rulePriority, stableJSON } from './rules';
 import { ActionFields, AllocationSummary, DecisionFields } from './DecisionFields';
 import { saveRule, deleteRule, saveDirectoryEntry, deleteDirectoryEntry } from '../storage/finance-service';
@@ -38,6 +38,7 @@ export function RuleEditor({value,graph,onSaved,onCancel,example}:{value:Classif
   <div className="recipient-card"><label className="visually-hidden" htmlFor={`party-${r.id}`}>Получатель</label><input id={`party-${r.id}`} maxLength={160} value={r.conditions.party??''} placeholder="Любой контрагент" onChange={e=>condition('party',e.target.value)}/><div className="recipient-meta"><span>{r.conditions.bankType?bankLabels[r.conditions.bankType]:'Любой банковский тип'}{example?` · ${money(example.amountMinor)}`:''}</span><button type="button" className="text-button" aria-expanded={advanced} onClick={()=>setAdvanced(!advanced)}>Условия ⌄</button></div>{extra.length>0&&<p className="active-conditions">{extra.join(' · ')}</p>}</div>
   {single?<DecisionFields decision={r.action.principal[0].decision} directory={graph.localDirectory} direction={example?.direction??bankDirection(r.conditions.bankType??'transfer')} view="simple" compact onChange={decision}/>:<p className="field-note">{r.action.principal.length} части{r.action.fee?' и комиссия':''} — в дополнительных параметрах.</p>}
   <details className="rule-advanced" open={advanced} onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>Дополнительные параметры{(extra.length>0||!single||r.action.fee)&&<span className="active-conditions">{[...extra,!single?`${r.action.principal.length} части`:'',r.action.fee?'Комиссия':''].filter(Boolean).join(' · ')}</span>}</summary>
+   {exists&&<p className="field-note">Версия правила: {r.version}</p>}
    <label>Название правила<input maxLength={160} value={r.name} onChange={e=>{setAutoName(false);patch({name:e.target.value});}}/></label>
    <div className="fields"><label>Банковский тип<select aria-label="Банковский тип" value={r.conditions.bankType??''} onChange={e=>condition('bankType',e.target.value)}><option value="">Любой</option>{Object.entries(bankLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
    <label>Точная сумма, ₽<input inputMode="decimal" value={amountText} onChange={e=>{setAmountText(e.target.value);condition('amountMinor',e.target.value?parseAmount(e.target.value)??0:undefined);}}/></label>
@@ -59,17 +60,44 @@ export function RuleEditor({value,graph,onSaved,onCancel,example}:{value:Classif
  </fieldset></section>;
 }
 function newEntry():DirectoryEntry{return{...stamp(),kind:'account',label:'',enabled:true,confirmed:false,accountMask:'',accountKind:'card',owner:'unknown',role:'unknown',linkedAccountId:null,alias:'',canonicalParty:''};}
+function ruleDecisions(rule:ClassificationRule){return [...rule.action.principal.map(p=>p.decision),...(rule.action.fee?[rule.action.fee]:[])];}
+function ruleDescription(rule:ClassificationRule){return [...new Set(ruleDecisions(rule).map(d=>categoryLabel(d)||(d.economicType?economicLabels[d.economicType]:'Нужно уточнить назначение')))].join(' · ');}
+// Aliases are used only for search and conservative overlap indicators here.
+function aliasNames(rule:ClassificationRule,graph:FinanceGraph){const party=normalize(rule.conditions.party??'');return graph.localDirectory.filter(d=>d.kind==='party_alias'&&(normalize(d.alias)===party||normalize(d.canonicalParty)===party)).flatMap(d=>[d.alias,d.canonicalParty,d.label]);}
+function displayConditions(rule:ClassificationRule,graph:FinanceGraph){
+ const party=rule.conditions.party;if(!party)return rule;
+ const targets=[...new Set(graph.localDirectory.filter(d=>d.kind==='party_alias'&&d.enabled&&d.confirmed&&normalize(d.alias)===normalize(party)).map(d=>normalize(d.canonicalParty)))];
+ return targets.length===1?{...rule,conditions:{...rule.conditions,party:targets[0]}}:rule;
+}
+function ruleState(rule:ClassificationRule,graph:FinanceGraph){
+ if(!rule.enabled)return 'Отключено';if(!rule.confirmed)return 'Не подтверждено';
+ if(validateRule(rule,graph.localDirectory).length)return 'Нужно уточнить';
+ const aliases=graph.localDirectory.filter(d=>d.kind==='party_alias'&&d.enabled&&d.confirmed&&normalize(d.alias)===normalize(rule.conditions.party??''));
+ if(new Set(aliases.map(d=>normalize(d.canonicalParty))).size>1)return 'Неоднозначный алиас';
+ const canonical=displayConditions(rule,graph);
+ if(graph.rules.some(other=>other.id!==rule.id&&other.enabled&&other.confirmed&&rulePriority(other)===rulePriority(rule)&&ruleOverlaps(canonical,displayConditions(other,graph))&&stableJSON(other.action)!==stableJSON(rule.action)))return 'Проверить пересечение';
+ return 'Активно';
+}
+function RuleRow({rule,graph,busy,onEdit,onToggle,onDelete}:{rule:ClassificationRule;graph:FinanceGraph;busy:boolean;onEdit:()=>void;onToggle:()=>void;onDelete:()=>void}){
+ const ref=useRef<HTMLDetailsElement>(null),status=ruleState(rule,graph);
+ useEffect(()=>{const close=(e:PointerEvent)=>{if(!ref.current?.contains(e.target as Node))ref.current?.removeAttribute('open');};const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'){const menu=ref.current;if(menu?.open){menu.removeAttribute('open');menu.querySelector('summary')?.focus();}}};document.addEventListener('pointerdown',close);document.addEventListener('keydown',escape);return()=>{document.removeEventListener('pointerdown',close);document.removeEventListener('keydown',escape);};},[]);
+ const act=(action:()=>void)=>{ref.current?.removeAttribute('open');action();};
+ return <article className="rule-card rule-row"><button className="rule-open" disabled={busy} onClick={onEdit} aria-label={`Изменить правило: ${rule.name}`} aria-describedby={`rule-state-${rule.id}`}><span className="rule-row-copy"><strong>{rule.name}</strong><small>{ruleDescription(rule)}</small><span id={`rule-state-${rule.id}`} className={`rule-status ${status==='Активно'?'ready':status==='Отключено'?'off':'attention'}`}><i aria-hidden="true"/>{status}</span></span></button><details className="rule-menu" ref={ref}><summary aria-label={`Действия правила: ${rule.name}`}>⋯</summary><div><button disabled={busy} onClick={()=>act(onEdit)}>Изменить правило</button><button disabled={busy} onClick={()=>act(onToggle)}>{rule.enabled?'Отключить':'Включить'}</button><button className="danger" disabled={busy} onClick={()=>act(onDelete)}>Удалить правило</button></div></details></article>;
+}
 export function RulesPanel({graph,onChanged}:{graph:FinanceGraph;onChanged:()=>Promise<void>}){
+ const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[category,setCategory]=useState('all'),[sort,setSort]=useState('name');
  const [editing,setEditing]=useState<ClassificationRule|null>(null),[entry,setEntry]=useState<DirectoryEntry|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  useEffect(()=>{if(!notice)return;const id=setTimeout(()=>setNotice(''),2800);return()=>clearTimeout(id);},[notice]);
  const run=async(action:()=>Promise<unknown>)=>{setBusy(true);setError('');setNotice('');try{await action();await onChanged();}catch(e){setError((e as Error).message);}finally{setBusy(false);}};
+ const shown=graph.rules.filter(r=>(filter==='all'||(filter==='enabled'?ruleState(r,graph)==='Активно':!r.enabled))&&(category==='all'||ruleDecisions(r).some(d=>d.categoryId===category))&&normalize([r.name,r.conditions.party??'',...aliasNames(r,graph),ruleDescription(r)].join(' ')).includes(normalize(query))).sort((a,b)=>sort==='updated'?b.updatedAt.localeCompare(a.updatedAt)||a.name.localeCompare(b.name,'ru'):a.name.localeCompare(b.name,'ru')||a.id.localeCompare(b.id));
  return <section className="rules-panel">
-  <div className="section-heading"><h2>Правила</h2><button className="primary" onClick={()=>setEditing(newRule())}>Создать правило</button></div>
-  <p className="muted">Правила и справочник хранятся на устройстве и включаются в JSON-копию. В чистой установке личных правил нет.</p>
+  <div className="section-heading rules-heading"><h2>Правила <span className="count">{graph.rules.length}</span></h2><button className="primary create-rule" aria-label="Создать правило" onClick={()=>setEditing(newRule())}>+ Создать</button></div>
+  <div className="rule-controls"><label className="rule-search"><span className="visually-hidden">Поиск правил</span><input type="search" placeholder="Название, контрагент или статья" value={query} onChange={e=>setQuery(e.target.value)}/></label><div className="rule-filter-tabs" role="group" aria-label="Состояние правил">{([['all','Все'],['enabled','Активные'],['disabled','Отключенные']] as const).map(([key,title])=><button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div><div className="rule-selects"><label>Статья<select aria-label="Фильтр по статье" value={category} onChange={e=>setCategory(e.target.value)}><option value="all">Все статьи</option>{Object.entries(categories).map(([key,title])=><option key={key} value={key}>{title}</option>)}</select></label><label>Сортировка<select aria-label="Сортировка правил" value={sort} onChange={e=>setSort(e.target.value)}><option value="name">По алфавиту</option><option value="updated">По изменению</option></select></label></div></div>
   {editing&&<RuleEditor key={editing.id} value={editing} graph={graph} onSaved={()=>{setEditing(null);void onChanged();setNotice('Правило сохранено');}} onCancel={()=>setEditing(null)}/>}
   {error&&<p role="alert" className="warning">{error}</p>}{notice&&<p role="status">{notice}</p>}
   {!graph.rules.length&&<p className="panel">Пока нет правил. Создайте правило здесь или при классификации операции.</p>}
-  {graph.rules.map(r=><article className="panel rule-card" key={r.id}><h3>{r.name}</h3><p>{r.enabled?'Включено':'Отключено'} · {r.confirmed?'Подтверждено':'Требует подтверждения'} · версия {r.version}</p><p className="field-note">{r.conditions.party??'Любой контрагент'}{r.conditions.bankType?` · ${bankLabels[r.conditions.bankType]}`:''}{r.conditions.amountMinor?` · ${money(r.conditions.amountMinor)}`:''}{r.conditions.accountMask?` · ${r.conditions.accountMask}`:''}</p><div className="actions"><button className="text-button" disabled={busy} onClick={()=>setEditing(r)}>Изменить правило</button><button className="text-button" disabled={busy} onClick={()=>void run(()=>saveRule({...r,enabled:!r.enabled},r.version))}>{r.enabled?'Отключить':'Включить'}</button><button className="text-button danger" disabled={busy} onClick={()=>{if(window.confirm('Удалить правило? Решения в истории сохранятся.'))void run(()=>deleteRule(r.id,r.version));}}>Удалить правило</button></div></article>)}
+  {graph.rules.length>0&&shown.length===0&&<p className="chart-empty">Правила не найдены</p>}
+  <div className="rule-list">{shown.map(r=><RuleRow key={r.id} rule={r} graph={graph} busy={busy} onEdit={()=>setEditing(r)} onToggle={()=>void run(()=>saveRule({...r,enabled:!r.enabled},r.version))} onDelete={()=>{if(window.confirm('Удалить правило? Решения в истории сохранятся.'))void run(()=>deleteRule(r.id,r.version));}}/>)}</div>
   <div className="section-heading"><h2>Локальный справочник</h2><button className="secondary" onClick={()=>setEntry(newEntry())}>Добавить счет или алиас</button></div>
   {entry&&<section className="panel"><h3>{graph.localDirectory.some(e=>e.id===entry.id)?'Изменить запись':'Новая запись'}</h3><fieldset disabled={busy} className="plain-fieldset"><div className="fields">
    <label>Вид записи<select aria-label="Вид записи" value={entry.kind} onChange={e=>setEntry({...newEntry(),id:entry.id,revision:entry.revision,createdAt:entry.createdAt,updatedAt:entry.updatedAt,kind:e.target.value as DirectoryEntry['kind'],accountMask:e.target.value==='account'?'':null,accountKind:e.target.value==='account'?'card':'unknown'})}><option value="account">Счет или карта</option><option value="party_alias">Алиас контрагента</option></select></label>

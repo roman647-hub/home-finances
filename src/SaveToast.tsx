@@ -15,7 +15,7 @@ export function SaveToast({value,working,onUndo,onHide}:{value:SaveFeedback;work
  const single=value.entries.length===1?value.entries[0]:null;
  return <aside className="save-toast" role="status" aria-live="polite" aria-atomic="true" style={{bottom}}>
   <strong className="save-toast-title"><span aria-hidden="true">✓</span>{value.ruleSaved?'Операция и правило сохранены':single?'Операция сохранена':`Сохранено операций: ${value.entries.length}`}</strong>
-  {single?<><div className="save-toast-details"><span>{single.party}</span><strong>{money(single.amountMinor)}</strong></div><p>{single.category} · {single.priority}</p></>:value.ruleSaved&&<p>Сохранено операций: {value.entries.length}</p>}
+  {single?<><div className="save-toast-details"><span>{single.party}</span><strong>{money(single.amountMinor)}</strong></div><p>{single.category}{single.priority?` · ${single.priority}`:''}</p></>:value.ruleSaved&&<p>Сохранено операций: {value.entries.length}</p>}
   <button type="button" disabled={working} onClick={onUndo}>{working?'Отменяем…':'Отменить'}</button>
  </aside>;
 }

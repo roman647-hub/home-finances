@@ -21,7 +21,7 @@ export function savedEntry(graph:FinanceGraph,id:string):SavedEntry{
  const unique=(values:string[])=>[...new Set(values)].join(' / ');
  return {id,revision:fact.revision,automatic:!!fact.autoSaved,pristine:fact.revision===1&&eventIds.size===1&&parts.length>0&&graph.accountingEvents.filter(e=>eventIds.has(e.id)).every(e=>e.revision===1)&&parts.every(p=>p.revision===1),snapshot:snapshot(graph,id),party:fact.party||'Без контрагента',amountMinor:fact.amountMinor,
   category:unique(parts.map(p=>categoryLabel(p)||(p.economicType?economicLabels[p.economicType]:'Ожидает классификации')))||'Ожидает классификации',
-  priority:unique(parts.map(p=>priorities[p.priority]??'Не определено'))||'Не определено'};
+  priority:unique(parts.filter(p=>p.economicType==='expense').map(p=>priorities[p.priority]??'Не определено'))};
 }
 export async function undoSaved(entries:SavedEntry[],db=financeDB){
  if(!entries.length)return;

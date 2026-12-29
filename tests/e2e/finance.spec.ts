@@ -33,7 +33,7 @@ test('rules CRUD, offline automatic text save, persistent result, edit and cance
  await expect(page.locator('.save-toast')).toContainText('Операция сохранена');expect(ocr).toEqual([]);
  expect((await stored(page,'bankOperations')).length).toBe(1);const before=(await stored(page,'allocations'))[0];expect(before.categoryId).toBe('E04');expect(before.priority).toBe('unknown');
  await page.reload();await page.getByRole('button',{name:/^Операции/}).click();await expect(page.locator('article.operation')).toContainText('Сохранено автоматически');
- await page.getByRole('button',{name:'Правила',exact:true}).click();await page.getByRole('button',{name:'Изменить правило',exact:true}).click();const edit=page.locator('.rule-editor');await edit.getByLabel('Статья расходов').selectOption('E05');await saveEditor(page,edit);
+ await page.getByRole('button',{name:'Правила',exact:true}).click();await page.locator('.rule-open').click();const edit=page.locator('.rule-editor');await edit.getByLabel('Статья расходов').selectOption('E05');await saveEditor(page,edit);
  expect((await stored(page,'allocations'))[0].categoryId).toBe('E04');
  await page.getByRole('button',{name:/^Операции/}).click();await page.getByRole('button',{name:'Отменить автосохранение',exact:true}).click();await expect(page.getByText('Пока нет операций',{exact:true})).toBeVisible();expect((await stored(page,'tombstones')).some(t=>t.entityType==='bankOperation')).toBe(true);
  await parse(page);await expect(page.locator('article.draft')).toContainText('Похожая операция');expect((await stored(page,'bankOperations')).length).toBe(0);
