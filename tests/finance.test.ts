@@ -128,7 +128,7 @@ test('backup matches equivalent different IDs one-to-one and preserves deliberat
 });
 test('backup rejects damaged links, nonconserving sums, secrets, unknown fields and future revisions before writes',async()=>{
  const db=await database();await auto(db);const encoded=encodeFinanceBackup(await readGraph(db),[],'test');
- for(const change of [(d:any)=>{d.schemaRevision=3;},(d:any)=>{d.allocations[0].amountMinor++;},(d:any)=>{d.bankOperations[0].rawSMS='private';},(d:any)=>{d.allocations[0].comment='Код подтверждения 123456';},(d:any)=>{d.accountingLinks=[{...stamp(),kind:'transfer',fromOperationId:'missing',toOperationId:d.bankOperations[0].id,allocationId:null,amountMinor:1,fromFactRevision:1,toFactRevision:1,confirmed:true}];}]){
+ for(const change of [(d:any)=>{d.schemaRevision=4;},(d:any)=>{d.allocations[0].amountMinor++;},(d:any)=>{d.bankOperations[0].rawSMS='private';},(d:any)=>{d.allocations[0].comment='Код подтверждения 123456';},(d:any)=>{d.accountingLinks=[{...stamp(),kind:'transfer',fromOperationId:'missing',toOperationId:d.bankOperations[0].id,allocationId:null,amountMinor:1,fromFactRevision:1,toFactRevision:1,confirmed:true}];}]){
   const d=JSON.parse(encoded);change(d);assert.throws(()=>decodeFinanceBackup(JSON.stringify(d)));assert.equal(await db.bankOperations.count(),1);
  }
 });
@@ -261,7 +261,7 @@ test('revision 2 metadata round trips; malformed metadata and disguised future c
  const db=await database();await saveRule(rule({economicType:'expense',categoryId:'E09',categoryRevision:2,priority:'mandatory',regularity:'one_off',personal:'no'}),undefined,db);await auto(db);
  const copy=JSON.parse(encodeFinanceBackup(await readGraph(db),[],'test'));assert.equal(copy.schemaRevision,2);assert.equal(copy.catalogRevision,2);
  assert.equal(decodeFinanceBackup(JSON.stringify(copy)).snapshot.allocations[0].categoryRevision,2);
- for(const change of [(d:any)=>d.schemaRevision=3,(d:any)=>d.catalogRevision=1,(d:any)=>d.allocations[0].categoryRevision=3,(d:any)=>d.allocations[0].savingsPurpose='pension',(d:any)=>{d.schemaRevision=1;d.catalogRevision=1;}]){const bad=structuredClone(copy);change(bad);assert.throws(()=>decodeFinanceBackup(JSON.stringify(bad)));}
+ for(const change of [(d:any)=>d.schemaRevision=4,(d:any)=>d.catalogRevision=1,(d:any)=>d.allocations[0].categoryRevision=3,(d:any)=>d.allocations[0].savingsPurpose='pension',(d:any)=>{d.schemaRevision=1;d.catalogRevision=1;}]){const bad=structuredClone(copy);change(bad);assert.throws(()=>decodeFinanceBackup(JSON.stringify(bad)));}
 });
 
 test('upgrading a revision 1 database does not migrate test priorities, rewrite records or lose identifiers',async()=>{

@@ -1,6 +1,7 @@
+import { usesLinkAccounting } from '../accounting/links.ts';
 import { emptyGraph, factFingerprint, possibleDuplicate, type FinanceGraph, type LegacyChange } from '../accounting/model.ts';
 import { stableJSON } from '../classification/rules.ts';
-import { assertCompatibility, canonicalTables, financeDB, readGraph, type FinanceDB } from '../storage/database.ts';
+import { assertCompatibility, canonicalTables,protectLinkAccounting, financeDB, readGraph, type FinanceDB } from '../storage/database.ts';
 import { validateGraph, type DecodedBackup } from './format.ts';
 
 export interface RestorePlan {
@@ -112,6 +113,7 @@ export async function restoreFinanceBackup(incoming:DecodedBackup,restoreDeleted
     const existing=((await db.meta.get('importedLegacyPending'))?.value??[]) as LegacyChange[];
     for(const c of plan.legacyPending)if(existing.some(e=>e.id===c.id&&stableJSON(e)!==stableJSON(c)))plan.conflicts++;
     await db.meta.put({key:'importedLegacyPending',value:[...existing,...plan.legacyPending.filter(c=>!existing.some(e=>e.id===c.id))]});
+    if(usesLinkAccounting(plan.additions))await protectLinkAccounting(db);
     return plan;
   });
 }

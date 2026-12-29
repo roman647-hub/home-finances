@@ -1,3 +1,4 @@
+import { validateAccountingLinks, usesLinkAccounting } from '../accounting/links.ts';
 import { decodeBackup as decodeV1, MAX_BACKUP_SIZE as MAX_V1 } from '../backup.ts';
 import { graphFromLegacy } from '../storage/database.ts';
 import { categories, DATA_REVISION, CATALOG_REVISION, validateBank, validateBundle, validMinor, textErrors, type FinanceGraph,
@@ -7,7 +8,7 @@ import type { Operation } from '../domain.ts';
 
 export const MAX_V2_BACKUP_SIZE=32*1024*1024;
 export interface BackupV2 extends FinanceGraph {
-  format:'home-finances';version:2;schemaRevision:1|2;catalogRevision:1|2;appVersion:string;exportedAt:string;
+  format:'home-finances';version:2;schemaRevision:1|2|3;catalogRevision:1|2;appVersion:string;exportedAt:string;
   legacyPending:LegacyChange[];
 }
 export interface DecodedBackup { snapshot:BackupV2; sourceVersion:1|2 }
@@ -113,7 +114,7 @@ export function validateGraph(graph:FinanceGraph){
   const covered=new Map<string,number>();
   for(const l of graph.accountingLinks){const from=maps.facts.get(l.fromOperationId),to=maps.facts.get(l.toOperationId);
     if(!from||!to||from.id===to.id||from.revision!==l.fromFactRevision||to.revision!==l.toFactRevision)fail('поврежденная или устаревшая связь');
-    if(l.amountMinor>Math.min(from.amountMinor,to.amountMinor))fail('связь превышает сумму источника');
+    if(l.amountMinor>(l.allocationId?maps.parts.get(l.allocationId)?.amountMinor??0:Math.min(from.amountMinor,to.amountMinor)))fail('связь превышает сумму источника');
     if(l.allocationId&&!maps.parts.has(l.allocationId))fail('связь без составляющей');
     if(l.kind!=='transfer'&&!l.allocationId)fail('для платежа/возврата нужна составляющая');
     if(l.kind==='refund'&&l.allocationId){const a=maps.parts.get(l.allocationId)!;if(a.economicType!=='expense'||a.classificationStatus!=='confirmed')fail('возврат без подтвержденного расхода');}
@@ -126,6 +127,7 @@ export function validateGraph(graph:FinanceGraph){
   const queue=[...indegrees].filter(([,n])=>n===0).map(([id])=>id);let visited=0;
   for(let head=0;head<queue.length;head++){const id=queue[head];visited++;for(const to of edges.get(id)??[]){const n=indegrees.get(to)!-1;indegrees.set(to,n);if(n===0)queue.push(to);}}
   if(visited!==maps.facts.size)fail('цикл связей');
+  validateAccountingLinks(graph);
   const activeByType:Record<string,Set<string>>={bankOperation:new Set(maps.facts.keys()),event:new Set(maps.events.keys()),allocation:new Set(maps.parts.keys()),link:new Set(graph.accountingLinks.map(l=>l.id)),rule:new Set(graph.rules.map(r=>r.id)),directory:new Set(maps.directory.keys())};
   for(const t of graph.tombstones)if(activeByType[t.entityType]?.has(t.entityId))fail('активная запись одновременно помечена удаленной');
 }
@@ -134,7 +136,7 @@ export function decodeFinanceBackup(text:string):DecodedBackup{
   let value:unknown;try{value=JSON.parse(text);}catch{fail('некорректный JSON');}
   if((value as Obj)?.version===1){if(size>MAX_V1)fail('копия v1 больше 8 МБ');const graph=graphFromLegacy(decodeV1(text));return {sourceVersion:1,snapshot:{...graph,format:'home-finances',version:2,schemaRevision:1,catalogRevision:1,appVersion:'v1-adapter',exportedAt:new Date().toISOString(),legacyPending:[]}};}
   const keys=['format','version','schemaRevision','catalogRevision','appVersion','exportedAt','bankOperations','accountingEvents','allocations','accountingLinks','localDirectory','rules','tombstones','legacyPending'];
-  const o=obj(value,keys);if(o.format!=='home-finances'||o.version!==2||!((o.schemaRevision===1&&o.catalogRevision===1)||(o.schemaRevision===2&&o.catalogRevision===2)))fail('неизвестная версия или ревизия');str(o.appVersion,60);dateTime(o.exportedAt);
+  const o=obj(value,keys);if(o.format!=='home-finances'||o.version!==2||!((o.schemaRevision===1&&o.catalogRevision===1)||([2,3].includes(o.schemaRevision as number)&&o.catalogRevision===2)))fail('неизвестная версия или ревизия');str(o.appVersion,60);dateTime(o.exportedAt);
   const sections:[string,number,(v:unknown)=>void][]=[['bankOperations',20000,bank],['accountingEvents',20000,event],['allocations',100000,allocation],['accountingLinks',40000,link],['localDirectory',10000,directory],['rules',10000,rule],['tombstones',100000,tombstone],['legacyPending',20000,legacyChange]];
   for(const [key,limit,check] of sections){if(!Array.isArray(o[key])||(o[key] as unknown[]).length>limit)fail(`лимит раздела ${key}`);const ids=new Set<string>();for(const item of o[key] as unknown[]){check(item);const itemId=(item as Obj).id as string;if(ids.has(itemId))fail(`повтор ID в ${key}`);ids.add(itemId);}}
   const snapshot=o as unknown as BackupV2;
@@ -145,6 +147,6 @@ export function decodeFinanceBackup(text:string):DecodedBackup{
   validateGraph(snapshot);return {sourceVersion:2,snapshot};
 }
 export function encodeFinanceBackup(graph:FinanceGraph,legacyPending:LegacyChange[],appVersion:string):string{
-  const snapshot:BackupV2={...graph,format:'home-finances',version:2,schemaRevision:DATA_REVISION,catalogRevision:CATALOG_REVISION,appVersion,exportedAt:new Date().toISOString(),legacyPending};
+  const snapshot:BackupV2={...graph,format:'home-finances',version:2,schemaRevision:usesLinkAccounting(graph)?3:DATA_REVISION,catalogRevision:CATALOG_REVISION,appVersion,exportedAt:new Date().toISOString(),legacyPending};
   const text=JSON.stringify(snapshot,null,2);decodeFinanceBackup(text);return text;
 }

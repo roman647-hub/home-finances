@@ -52,7 +52,7 @@ export interface AccountingEvent extends Versioned {
   bankOperationId: string; factRevision: number; mode: 'direct' | 'allocated_transfer' | 'terminal_payments' | 'cash_pending';
   status: 'pending' | 'partial' | 'confirmed'; decisionOrigin: Origin; ruleId: string | null; ruleVersion: number | null;
 }
-// Links are reserved in JSON v2 now; creation/reconciliation is block 3.
+// Explicit confirmed ownership links. A transfer with allocationId points to a duplicate fee; null identifies the main paired movement.
 export interface AccountingLink extends Versioned {
   kind: 'transfer' | 'terminal_payment' | 'refund'; fromOperationId: string; toOperationId: string;
   allocationId: string | null; amountMinor: number; fromFactRevision: number; toFactRevision: number;
