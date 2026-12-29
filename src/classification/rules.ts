@@ -149,7 +149,7 @@ export function applyAction(op: BankOperation, action?: RuleAction, rule?: Class
       if(from?.role==='reserve'&&(!from.fundScope||from.fundScope==='unknown'))missing.push('Уточните периметр резервного счета');
       if(from?.fundScope==='fnb'&&d.reservePurpose===undefined)missing.push('Назначение перевода из ФНБ');
     }
-    if (d.economicType === 'purchase_refund') missing.push('Связь с исходной покупкой (блок 3)');
+    if (d.economicType === 'purchase_refund') missing.push('Связь с исходной покупкой');
     parts.push(a);
   };
   action.principal.forEach((p,i) => make(p.amountMinor ?? op.amountMinor,'principal',p.decision,i));

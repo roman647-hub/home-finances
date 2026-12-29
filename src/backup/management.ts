@@ -1,6 +1,7 @@
+import { usesLinkAccounting } from '../accounting/links.ts';
 import { emptyGraph, type FinanceGraph, type LegacyChange } from '../accounting/model.ts';
 import { stableJSON } from '../classification/rules.ts';
-import { assertCompatibility, canonicalTables, financeDB, readBackupState, type FinanceDB } from '../storage/database.ts';
+import { assertCompatibility, canonicalTables, financeDB, readBackupState, protectLinkAccounting, type FinanceDB } from '../storage/database.ts';
 import { decodeFinanceBackup, encodeFinanceBackup, MAX_V2_BACKUP_SIZE } from './format.ts';
 
 export type DataScope = 'database'|'directory'|'rules'|'operations';
@@ -63,6 +64,7 @@ export async function commitDataChange(plan:DataPlan,db:FinanceDB=financeDB){
    await db.operations.clear();
    await db.meta.bulkPut([{key:'legacyBaseline',value:[]},{key:'importedLegacyPending',value:plan.scope==='database'?next.legacyPending:[]}]);
   }
+  if(usesLinkAccounting(next.graph))await protectLinkAccounting(db);
   return dataCounts(next.graph);
  });
 }

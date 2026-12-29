@@ -71,7 +71,7 @@ export function ActionFields({action,onChange,directory,direction,onlyMissing=fa
 }
 export function AllocationSummary({part:a}:{part:Allocation}){
  return <p className={`allocation-summary ${a.classificationStatus}`}>
-  <strong>{a.component==='fee'?'Комиссия':'Основная часть'} · {money(a.amountMinor)}</strong> — {a.economicType?economicLabels[a.economicType]:'Ожидает классификации'}
+  <strong>{a.component==='fee'?'Комиссия':'Основная часть'} · {money(a.amountMinor)}</strong> — {a.classificationStatus==='pending'&&a.economicType==='purchase_refund'?'Ожидает связи с исходной покупкой':a.economicType?economicLabels[a.economicType]:'Ожидает классификации'}
   {a.categoryId&&a.categoryId!=='SALARY'?` · ${categoryLabel(a)}`:''}
   {a.economicType==='expense'?` · ${priorityLabel(a.priority)} · ${regularityLabels[a.regularity as keyof typeof regularityLabels]} · Личные: ${personalLabels[a.personal as keyof typeof personalLabels]}`:''}
  </p>;

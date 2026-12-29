@@ -1,5 +1,6 @@
+import { validateAccountingLinks } from '../accounting/links.ts';
 import { applyAction, matchesRule, selectRule, stableJSON, validateDirectory, validateRule } from '../classification/rules.ts';
-import { assertCompatibility, canonicalTables, financeDB, type FinanceDB } from './database.ts';
+import { assertCompatibility, canonicalTables, financeDB, readGraph, type FinanceDB } from './database.ts';
 import { createPending, eventStatus, factMatch, possibleDuplicate, stamp, timestamp, validateBundle,
   type BankOperation, type RuleAction, type Allocation, type AccountingEvent, type ClassificationRule,
   type DirectoryEntry, type Tombstone } from '../accounting/model.ts';
@@ -73,7 +74,7 @@ export async function intakeOperation(op: BankOperation, options: {
     }
     if (bundle.missing.length && (automatic || !options.allowUnknown)) return {status:'review',reasons:bundle.missing};
     const accountingRisks=await terminalPaymentRisks(op,bundle.allocations,all,db);
-    if(accountingRisks.length&&!options.allowDuplicate)return {status:'duplicate',duplicateIds:accountingRisks,reasons:['Есть распределенный перевод/снятие и возможный конечный платеж. Автоматический учет остановлен. До блока связей подтвердите только заведомо независимый факт.']};
+    if(accountingRisks.length&&!options.allowDuplicate)return {status:'duplicate',duplicateIds:accountingRisks,reasons:['Есть распределенный перевод/снятие и возможный конечный платеж. Автоматический учет остановлен. Сохраните факт в ожидании и проверьте связь либо подтвердите независимую операцию.']};
     const fact = {...op,autoSaved:automatic};
     await putBundle(fact,bundle.event,bundle.allocations,db);
     await db.meta.put({key:receiptKey,value:{operationId:fact.id,state:'saved',expiresAt:Date.now()+RECEIPT_TTL} satisfies Receipt});
@@ -93,11 +94,12 @@ export async function editFinancialOperation(op: BankOperation, expectedRevision
     await assertCompatibility(db);
     const existing = await db.bankOperations.get(op.id);
     if (!existing || existing.revision!==expectedRevision) throw new Error('Операция изменена в другом окне. Обновите список.');
-    if ((await db.accountingLinks.toArray()).some(l=>l.fromOperationId===op.id||l.toOperationId===op.id)) throw new Error('Связанные операции редактируются с проверкой влияния в блоке 3');
+    if ((await db.accountingLinks.toArray()).some(l=>l.fromOperationId===op.id||l.toOperationId===op.id)) throw new Error('Сначала подтвердите влияние правки на связанные факты');
     const duplicates=(await db.bankOperations.toArray()).some(f=>f.id!==op.id&&possibleDuplicate(f,op));
     if (duplicates&&!options.allowDuplicate) throw new Error('Похожая операция уже существует. Подтвердите отдельный факт.');
     const oldEvent=await db.accountingEvents.where('bankOperationId').equals(op.id).first();
     if (!oldEvent) throw new Error('Нет учетного события');
+    if(oldEvent.mode!=='direct')throw new Error('Сначала подтвердите влияние правки выбранного режима учета');
     const oldParts=await db.allocations.where('eventId').equals(oldEvent.id).toArray();
     const factChanged=stableJSON(factMatch(existing))!==stableJSON(factMatch(op))||existing.direction!==op.direction;
     const fact={...op,revision:expectedRevision+1,createdAt:existing.createdAt,updatedAt:timestamp(),autoSaved:existing.autoSaved,inputSource:existing.inputSource};
@@ -137,7 +139,7 @@ export async function deleteFinancialOperation(id:string,expectedRevision:number
     await assertCompatibility(db);
     const op=await db.bankOperations.get(id);if(!op||op.revision!==expectedRevision)throw new Error('Операция уже изменена или удалена. Обновите список.');
     const event=await db.accountingEvents.where('bankOperationId').equals(id).first();
-    if((await db.accountingLinks.toArray()).some(l=>l.fromOperationId===id||l.toOperationId===id))throw new Error('Есть связанные факты. Нужна проверка влияния удаления (блок 3).');
+    if((await db.accountingLinks.toArray()).some(l=>l.fromOperationId===id||l.toOperationId===id))throw new Error('Есть связанные факты. Сначала подтвердите влияние удаления.');
     if(undoAuto&&(!op.autoSaved||op.revision!==1||!event||event.revision!==1))throw new Error('После автосохранения были правки. Используйте обычное удаление после проверки.');
     const parts=event?await db.allocations.where('eventId').equals(event.id).toArray():[];
     const markers=[tombstone('bankOperation',op.id,op.revision,factMatch(op)),...parts.map(a=>tombstone('allocation',a.id,a.revision)),...(event?[tombstone('event',event.id,event.revision)]:[])];
@@ -166,7 +168,7 @@ export async function deleteRule(id:string,expectedVersion:number,db=financeDB){
   });
 }
 export async function saveDirectoryEntry(entry:DirectoryEntry,expectedRevision?:number,db=financeDB){
-  return db.transaction('rw',db.localDirectory,db.rules,db.allocations,db.tombstones,db.meta,async()=>{
+  return db.transaction('rw',canonicalTables(db),async()=>{
     await assertCompatibility(db);
     const old=await db.localDirectory.get(entry.id);if(old&&old.revision!==expectedRevision)throw new Error('Запись справочника изменена в другом окне');
     if(!old&&await db.tombstones.get(`directory:${entry.id}`))throw new Error('Удаленная запись требует явного нового создания');
@@ -177,11 +179,11 @@ export async function saveDirectoryEntry(entry:DirectoryEntry,expectedRevision?:
     const referenced=(await db.allocations.toArray()).some(a=>[a.fromAccountId,a.toAccountId,a.fundingSource.id].includes(next.id));
     if(referenced&&(!next.confirmed||next.kind!=='account'))errors.push('Используемый счет должен оставаться подтвержденным счетом. Можно отключить запись.');
     if(errors.length)throw new Error([...new Set(errors)].join('. '));
-    await db.localDirectory.put(next);return next;
+    await db.localDirectory.put(next);validateAccountingLinks(await readGraph(db));return next;
   });
 }
 export async function deleteDirectoryEntry(id:string,expectedRevision:number,db=financeDB){
-  return db.transaction('rw',db.localDirectory,db.rules,db.allocations,db.tombstones,db.meta,async()=>{
+  return db.transaction('rw',canonicalTables(db),async()=>{
     await assertCompatibility(db);
     const old=await db.localDirectory.get(id);if(!old||old.revision!==expectedRevision)throw new Error('Запись справочника уже изменена');
     const used=(await db.allocations.toArray()).some(a=>[a.fromAccountId,a.toAccountId,a.fundingSource.id].includes(id))||(await db.localDirectory.toArray()).some(e=>e.linkedAccountId===id)||(await db.rules.toArray()).some(r=>r.conditions.accountId===id||stableJSON(r.action).includes(JSON.stringify(id)));
