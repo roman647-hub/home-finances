@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { emptyDraft, fromOperation, type Draft } from './domain';
+import { emptyDraft, type Draft } from './domain';
 import { liveQuery } from 'dexie';
 import { emptyGraph, type FinanceGraph, type LegacyChange, type RuleAction, type InputSource } from './accounting/model';
 import { OperationList } from './accounting/OperationList';
@@ -84,7 +84,7 @@ export default function App() {
     const refresh = () => { void checkOfflineCache().then(setCached); };
     const connection = () => setOnline(navigator.onLine);
     const installable = (event: Event) => { event.preventDefault(); setInstall(event as InstallEvent); };
-    applyUpdate.current = registerPWA(refresh, () => setUpdateAvailable(true), () => setError('Не удалось подготовить автономный запуск. Проверьте раздел «Хранение».'));
+    applyUpdate.current = registerPWA(refresh, () => setUpdateAvailable(true), () => setError('Не удалось подготовить автономный запуск. Проверьте раздел «Еще».'));
     refresh();
     navigator.serviceWorker?.addEventListener('controllerchange', refresh);
     window.addEventListener('online', connection); window.addEventListener('offline', connection);
@@ -249,7 +249,7 @@ export default function App() {
   const queue=reviewQueue(graph,drafts,results);
   const groups = [...new Set(drafts.map(d => d.group))];
 
-  return <div className="app">
+  return <div className={`app ${tab==='storage'?'more-page':''}`}>
     <header className="header compact-header"><div className="header-top">
       <a className="brand" href="#" onClick={e=>{e.preventDefault();setTab('scan');setScanView('home');}} aria-label="Домашние финансы — начало"><img src={`${import.meta.env.BASE_URL}icons/logo.svg`} alt="" width="48" height="48"/><span>Домашние финансы<small>powered by Romanenkov N.</small></span></a>
       <button className="settings-button" aria-label="Настройки" onClick={()=>setTab('storage')}><UIIcon name="settings"/></button></div>
@@ -263,7 +263,7 @@ export default function App() {
       {boot === 'checking' && <p role="status">Проверяем совместимость локальной базы…</p>}
       {boot === 'migration' && inspection && <MigrationGate inspection={inspection} onMigrate={finishMigration} onProblem={setError}/>}
       {boot === 'error' && <section className="panel"><p>База не изменена. Сохраните имеющиеся копии; очистка данных не требуется.</p><button className="secondary" onClick={()=>location.reload()}>Повторить проверку</button></section>}
-      {boot === 'ready' && legacyPending.length>0 && <p className="warning">Есть изменения из старого клиента: {legacyPending.length}. Проверьте раздел «Хранение»; текущий учет не изменен.</p>}
+      {boot === 'ready' && tab!=='storage' && legacyPending.length>0 && <p className="warning">Есть изменения из старого клиента: {legacyPending.length}. Проверьте раздел «Еще»; текущий учет не изменен.</p>}
       {boot === 'ready' && <div hidden={tab!=='scan'}>
         <IntakePanel locked={locked} collapsed={scanView==='review'} onManual={addManual} onSelectImage={()=>fileInput.current?.click()} onText={parseText} onImages={async (files, deliveryId) => {
           if (drafts.length && !window.confirm('Заменить несохраненные результаты распознаванием изображений?')) return;
@@ -328,23 +328,19 @@ export default function App() {
       {boot === 'ready' && tab === 'operations' && <OperationList key={`${editRequested??'list'}:${operationFilter}`} initialFilter={operationFilter} initialEditId={editRequested} graph={graph} onChanged={reload} onAdd={()=>{setTab('scan');setScanView('home');}}/>}
       {boot === 'ready' && tab === 'rules' && <RulesPanel graph={graph} onChanged={reload}/>}
 
-      {boot === 'ready' && tab === 'storage' && <div className="storage-grid">
-        <section className="panel"><h2>Настройки и хранение</h2><h3>Готовность к работе</h3>
+      {boot === 'ready' && tab === 'storage' && <div className="more-content">
+        <BackupPanel graph={graph} legacyPending={legacyPending} onChanged={reload}/>
+        <details className="diagnostics"><summary><UIIcon name="settings"/><span>Диагностика</span><span className="diagnostic-chevron">›</span></summary><div>
           <div className="status-row"><span>Файлы приложения и OCR</span><strong>{cached ? 'Сохранены' : 'Нужна проверка'}</strong></div>
           <div className="status-row"><span>Проверка запуска OCR</span><strong>{ocrReady ? 'Выполнена' : 'Не выполнена'}</strong></div>
-          <p className="muted">После проверки закройте приложение, включите режим полета и снова откройте его с главного экрана.</p>
-          <button className="primary full" disabled={locked} onClick={prepareOffline}>{checking ? `${ocrStatus} · ${progress}%` : 'Проверить автономную готовность'}</button>
-          {install ? <button className="secondary full" disabled={locked} onClick={async () => { try { await install.prompt(); await install.userChoice; setInstall(null); } catch (e) { setError(messageOf(e)); } }}>Установить на главный экран</button>
-            : <p className="field-note">Установка: меню Chrome → «Добавить на главный экран» → «Установить».</p>}
-        </section>
-        <section className="panel"><span className="eyebrow">ЛОКАЛЬНАЯ БАЗА</span><h2>Хранение данных</h2>
-          <div className="status-row"><span>Сохранено операций</span><strong>{operations.length}</strong></div>
+          <button className="secondary full" disabled={locked} onClick={prepareOffline}>{checking ? `${ocrStatus} · ${progress}%` : 'Проверить автономную готовность'}</button>
           <div className="status-row"><span>Постоянное хранилище</span><strong>{persistent === true ? 'Предоставлено' : persistent === false ? 'Не предоставлено' : 'Не проверено'}</strong></div>
-          <p className="muted">Запрос уменьшает риск автоматической очистки. Удаление данных браузера все равно удалит базу.</p>
           <button className="secondary full" onClick={requestPersistence} disabled={locked || persistent === true}>Запросить постоянное хранилище</button>
-        </section>
-        <BackupPanel graph={graph} legacyPending={legacyPending} onChanged={reload} onReviewLegacy={op=>{const d=fromOperation(op);d.id=crypto.randomUUID();d.group='Сверка старого клиента';d.inputSource='manual';setDrafts(rows=>[...rows,d]);setScanView('review');setTab('scan');}}/>
+          {install ? <button className="secondary full" disabled={locked} onClick={async()=>{try{await install.prompt();await install.userChoice;setInstall(null);}catch(e){setError(messageOf(e));}}}>Установить на главный экран</button>:<p className="field-note">Установка: меню Chrome → «Добавить на главный экран» → «Установить».</p>}
+          {legacyPending.length>0&&<p className="field-note">Несверенные изменения прежнего клиента: {legacyPending.length}. Они включаются в полную резервную копию.</p>}
+        </div></details>
       </div>}
+
     </main>
     <nav className="bottom-nav" hidden={keyboard} aria-label="Разделы">{([['scan','Ввод'],['operations','Операции'],['rules','Правила'],['storage','Еще']] as const).map(([id,title])=><button key={id} disabled={boot!=='ready'} aria-current={tab===id?'page':undefined} onClick={()=>{setEditRequested(null);setOperationFilter('all');if(id==='scan')setScanView('home');setTab(id);feedback();}}><UIIcon name={id}/><span>{title}</span></button>)}</nav>
   </div>;

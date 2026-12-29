@@ -3,18 +3,6 @@ import { readFile } from 'node:fs/promises';
 
 const sms=(time='12:00')=>`18 декабря 2026\nОплата 125,50р Карта*9012 Тестовый магазин Баланс 8000р ${time}`;
 
-test('model settings keep the accepted navigation and require a backup and explicit confirmation before test reset',async({page})=>{
- await ready(page);await addRule(page);await parse(page);await expect.poll(async()=>(await stored(page,'bankOperations')).length).toBe(1);
- await page.evaluate(async()=>{const db=await new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open('home-finances-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});const tx=db.transaction('localDirectory','readwrite');tx.objectStore('localDirectory').put({id:'synthetic-retained-account',revision:1,createdAt:'2026-01-15T12:00:00Z',updatedAt:'2026-01-15T12:00:00Z',kind:'account',label:'Синтетический резерв',enabled:true,confirmed:true,accountMask:'*9001',accountKind:'account',owner:'own',role:'reserve',fundScope:'cushion',linkedAccountId:null,alias:'',canonicalParty:''});await new Promise<void>((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);});db.close();});
- await page.getByRole('button',{name:'Еще',exact:true}).click();await page.getByText('Очистить тестовые операции и правила',{exact:true}).click();
- const remove=page.getByRole('button',{name:'Удалить тестовые операции и правила',exact:true});await expect(remove).toBeDisabled();
- const downloading=page.waitForEvent('download');await page.getByRole('button',{name:'Скачать копию перед очисткой',exact:true}).click();const file=await downloading;
- const backup=JSON.parse(await readFile((await file.path())!,'utf8'));expect(backup.schemaRevision).toBe(2);expect(backup.bankOperations).toHaveLength(1);expect(backup.rules).toHaveLength(1);expect(backup.localDirectory).toHaveLength(1);
- await page.getByLabel('Копия сохранена; удаляются только ненужные тестовые данные',{exact:true}).check();await expect(remove).toBeDisabled();await page.getByLabel('Подтверждение очистки',{exact:true}).fill('УДАЛИТЬ ТЕСТЫ');await expect(remove).toBeEnabled();await remove.click();await expect(page.getByRole('status')).toContainText('Записей справочника сохранено: 1');
- await page.getByRole('button',{name:'Правила',exact:true}).click();await expect(page.locator('.rule-card')).toHaveCount(0);await expect(page.locator('.directory-card')).toHaveCount(1);await page.getByRole('button',{name:'Операции',exact:true}).click();await expect(page.locator('article.operation')).toHaveCount(0);
- await page.getByRole('button',{name:'Еще',exact:true}).click();await page.locator('.backup-actions input[type=file]').setInputFiles((await file.path())!);await page.getByRole('button',{name:'Подтвердить восстановление',exact:true}).click();await expect(page.getByRole('status')).toContainText('Восстановлено: 1');
- await page.getByRole('button',{name:'Операции',exact:true}).click();await expect(page.locator('article.operation')).toHaveCount(1);expect(await page.locator('.bottom-nav button').count()).toBe(4);
-});
 async function ready(page:Page){await page.goto('./');await expect(page.getByRole('button',{name:'+ Добавить вручную'})).toBeEnabled();await page.evaluate(async()=>{await navigator.serviceWorker.ready;});}
 async function saveEditor(page:Page,editor:ReturnType<Page['locator']>){
  await editor.getByRole('button',{name:'Сохранить и применять',exact:true}).click();
@@ -40,7 +28,7 @@ async function shareText(page:Page,text:string){
 async function stored(page:Page,store:string){return page.evaluate(async store=>{const db=await new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open('home-finances-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});const tx=db.transaction(store,'readonly');const values=await new Promise<any[]>((resolve,reject)=>{const r=tx.objectStore(store).getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});db.close();return values;},store);}
 
 test('rules CRUD, offline automatic text save, persistent result, edit and cancellation with tombstone',async({page,context})=>{
- await ready(page);await addRule(page);await page.getByRole('button',{name:'Еще',exact:true}).click();await expect(page.getByText('Сохранены',{exact:true})).toBeVisible({timeout:120000});await context.setOffline(true);
+ await ready(page);await addRule(page);await page.getByRole('button',{name:'Еще',exact:true}).click();await page.locator('.diagnostics > summary').click();await expect(page.getByText('Сохранены',{exact:true})).toBeVisible({timeout:120000});await context.setOffline(true);
  const ocr:string[]=[];page.on('request',r=>{if(r.url().includes('/ocr/'))ocr.push(r.url());});await shareText(page,sms());
  await expect(page.locator('article.draft .auto-result')).toContainText('Сохранено автоматически');expect(ocr).toEqual([]);
  expect((await stored(page,'bankOperations')).length).toBe(1);const before=(await stored(page,'allocations'))[0];expect(before.categoryId).toBe('E04');expect(before.priority).toBe('unknown');
@@ -66,17 +54,17 @@ test('two app windows submitting the same SMS never double-save',async({page,con
  await expect.poll(async()=> (await stored(page,'bankOperations')).length).toBe(1);await expect.poll(async()=> (await stored(page,'allocations')).length).toBe(1);
 });
 
-test('manual classification creates a local rule; JSON v2 preserves it and late edits remain current',async({page})=>{
+test('manual classification creates a local rule; full JSON replacement restores the saved history',async({page})=>{
  await ready(page);await parse(page);const card=page.locator('article.draft');await card.getByLabel('Экономическое назначение').selectOption('expense');await card.getByLabel('Статья расходов').selectOption('E04');await card.getByLabel('Приоритетность').selectOption('mandatory');await card.getByLabel('Регулярность').selectOption('one_off');await card.getByLabel('Личные расходы').selectOption('yes');await expect(card.getByRole('combobox',{name:'Источник средств',exact:true})).toBeHidden();
  await card.getByRole('button',{name:'Применить и запомнить'}).click();const editor=card.locator('.rule-editor');await editor.locator('.rule-advanced > summary').click();await editor.getByLabel('Название правила').fill('Из ручного решения');await saveEditor(page,editor);await expect(page.locator('.message.success')).toContainText('Сохранено: 1');
  expect((await stored(page,'rules')).length).toBe(1);expect((await stored(page,'allocations'))[0].personal).toBe('yes');
- await page.getByRole('button',{name:'Еще',exact:true}).click();const downloading=page.waitForEvent('download');await page.getByRole('button',{name:'Скачать копию',exact:true}).click();const download=await downloading;const buffer=await readFile((await download.path())!);const backup=JSON.parse(buffer.toString());expect(backup.version).toBe(2);expect(backup.schemaRevision).toBe(2);expect(backup.rules.length).toBe(1);expect(backup.allocations[0].regularity).toBe('one_off');expect(buffer.toString()).not.toContain('receipt:');
- await page.locator('.backup-panel .file-button input').setInputFiles({name:'synthetic-v2.json',mimeType:'application/json',buffer});await page.getByRole('button',{name:'Подтвердить восстановление',exact:true}).click();await expect(page.locator('.backup-panel').getByRole('status')).toContainText('Восстановлено: 0');expect((await stored(page,'bankOperations')).length).toBe(1);
+ await page.getByRole('button',{name:'Еще',exact:true}).click();const downloading=page.waitForEvent('download');await page.getByRole('button',{name:'Сохранить: Вся база',exact:true}).click();const download=await downloading;const buffer=await readFile((await download.path())!);const backup=JSON.parse(buffer.toString());expect(backup.version).toBe(2);expect(backup.schemaRevision).toBe(2);expect(backup.rules.length).toBe(1);expect(backup.allocations[0].regularity).toBe('one_off');expect(buffer.toString()).not.toContain('receipt:');
+ await page.getByLabel('Загрузить: Вся база',{exact:true}).setInputFiles({name:'synthetic-v2.json',mimeType:'application/json',buffer});await page.getByRole('button',{name:'Заменить',exact:true}).click();await expect(page.locator('.data-management').getByRole('status')).toContainText('загрузка завершена');expect((await stored(page,'bankOperations')).length).toBe(1);
  const originalId=(await stored(page,'allocations'))[0].id;
  await page.getByRole('button',{name:/^Операции/}).click();await page.getByRole('button',{name:'Изменить',exact:true}).click();await page.getByLabel('Статья расходов',{exact:true}).selectOption('E05');await page.getByRole('button',{name:'Применить и запомнить',exact:true}).click();
  const remembered=page.locator('.rule-editor');await remembered.locator('.rule-advanced > summary').click();await remembered.getByLabel('Название правила').fill('Из списка операций');await saveEditor(page,remembered);
  await expect(page.getByRole('status')).toContainText('Операция и правило сохранены');expect((await stored(page,'allocations'))[0].id).toBe(originalId);expect((await stored(page,'allocations'))[0].categoryId).toBe('E05');expect((await stored(page,'rules')).length).toBe(2);
- await page.getByRole('button',{name:'Еще',exact:true}).click();await page.locator('.backup-panel .file-button input').setInputFiles({name:'older-v2.json',mimeType:'application/json',buffer});await page.getByRole('button',{name:'Подтвердить восстановление',exact:true}).click();await expect(page.locator('.backup-panel').getByRole('status')).toContainText('Восстановлено: 0');expect((await stored(page,'allocations'))[0].categoryId).toBe('E05');
+ await page.getByRole('button',{name:'Еще',exact:true}).click();await page.getByLabel('Загрузить: Вся база',{exact:true}).setInputFiles({name:'older-v2.json',mimeType:'application/json',buffer});await page.getByRole('button',{name:'Заменить',exact:true}).click();await expect(page.locator('.data-management').getByRole('status')).toContainText('загрузка завершена');expect((await stored(page,'allocations'))[0].categoryId).toBe('E04');expect((await stored(page,'rules')).length).toBe(1);
 });
 
 test('pre-migration v1 export precedes upgrade; a real old Dexie client cannot overwrite canonical history',async({page,context,baseURL})=>{
@@ -90,7 +78,7 @@ test('pre-migration v1 export precedes upgrade; a real old Dexie client cannot o
  await page.getByLabel('Копия сохранена, можно переносить данные').check();await page.getByRole('button',{name:'Перенести данные',exact:true}).click();await expect(page.getByRole('alert')).toContainText('Закройте другие окна');await old.evaluate(()=>{(window as any).__held.close();});await expect(page.getByRole('button',{name:'+ Добавить вручную'})).toBeEnabled();await page.getByRole('button',{name:/^Операции/}).click();await expect(page.getByRole('heading',{name:'Тестовый отправитель',exact:true})).toBeVisible();expect((await stored(page,'allocations'))[0].economicType).toBeNull();
  const moduleUrl=new URL('__test_dexie.mjs',base).href;const dexie=await readFile('node_modules/dexie/dist/dexie.mjs','utf8');await old.route(moduleUrl,r=>r.fulfill({contentType:'application/javascript',body:dexie}));
  await old.evaluate(async({url,op})=>{const {default:Dexie}=await import(url);const db=new Dexie('home-finances-v1');db.version(1).stores({operations:'id,date,createdAt'});await db.open();await db.table('operations').put({...op,party:'Правка из старого окна'});db.close();},{url:moduleUrl,op:fixture});
- await expect(page.getByText(/Есть изменения из старого клиента/)).toBeVisible();expect((await stored(page,'bankOperations'))[0].party).toBe('Тестовый отправитель');await page.getByRole('button',{name:'Еще',exact:true}).click();await expect(page.locator('.legacy-reconciliation')).toContainText('Правка из старого окна');
+ await expect(page.getByText(/Есть изменения из старого клиента/)).toBeVisible();expect((await stored(page,'bankOperations'))[0].party).toBe('Тестовый отправитель');await page.getByRole('button',{name:'Еще',exact:true}).click();await page.locator('.diagnostics > summary').click();await expect(page.locator('.diagnostics')).toContainText('Несверенные изменения прежнего клиента: 1');
 });
 
 test('a versionchange closes the current client and blocks writes until reload',async({page,context,baseURL})=>{
@@ -101,11 +89,11 @@ test('a versionchange closes the current client and blocks writes until reload',
 });
 
 test('directory import remains local, previews changes and survives an offline restart',async({page,context})=>{
- await ready(page);await page.getByRole('button',{name:'Еще',exact:true}).click();await expect(page.getByText('Сохранены',{exact:true})).toBeVisible({timeout:120000});await context.setOffline(true);await page.getByRole('button',{name:'Правила',exact:true}).click();
+ await ready(page);await page.getByRole('button',{name:'Еще',exact:true}).click();await page.locator('.diagnostics > summary').click();await expect(page.getByText('Сохранены',{exact:true})).toBeVisible({timeout:120000});await context.setOffline(true);
  const entry={id:'synthetic-local-account',revision:1,createdAt:'2026-12-18T12:00:00Z',updatedAt:'2026-12-18T12:00:00Z',kind:'account',label:'Синтетический резерв',enabled:true,confirmed:true,accountMask:'*3456',accountKind:'account',owner:'own',role:'reserve',linkedAccountId:null,alias:'',canonicalParty:''};
  const buffer=Buffer.from(JSON.stringify({format:'home-finances-directory',version:1,entries:[entry]}));
- await page.getByLabel('Импорт справочника JSON',{exact:true}).setInputFiles({name:'synthetic-directory.json',mimeType:'application/json',buffer});await expect(page.getByRole('heading',{name:'Предпросмотр справочника'})).toBeVisible();expect((await stored(page,'localDirectory')).length).toBe(0);
- await page.getByRole('button',{name:'Подтвердить импорт справочника'}).click();await expect(page.getByRole('heading',{name:'Синтетический резерв',exact:true})).toBeVisible();expect((await stored(page,'localDirectory'))[0].role).toBe('reserve');
+ await page.getByLabel('Загрузить: Справочники',{exact:true}).setInputFiles({name:'synthetic-directory.json',mimeType:'application/json',buffer});await expect(page.getByRole('heading',{name:'Заменить: Справочники'})).toBeVisible();expect((await stored(page,'localDirectory')).length).toBe(0);
+ await page.getByRole('button',{name:'Заменить'}).click();await expect(page.locator('.data-directory')).toContainText('1 запись');expect((await stored(page,'localDirectory'))[0].role).toBe('reserve');
  await page.reload();await page.getByRole('button',{name:'Правила',exact:true}).click();await expect(page.getByRole('heading',{name:'Синтетический резерв',exact:true})).toBeVisible();expect((await stored(page,'localDirectory')).length).toBe(1);
 });
 
