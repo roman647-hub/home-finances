@@ -28,5 +28,5 @@ export const files = [
   'docs/offline-tools.md',
   'src/reports/period.ts', 'src/reports/projection.ts', 'src/reports/funding.ts', 'src/reports/csv.ts', 'src/reports/ReportsPanel.tsx', 'src/reports/ReportCharts.tsx',
   'tests/report-fixture.ts', 'tests/reports.test.ts', 'tests/save-feedback.test.ts', 'tests/save-with-rule.test.ts', 'tests/e2e/save-feedback.spec.ts', 'tests/e2e/refinement.spec.ts', 'tests/e2e/stage4.spec.ts',
-  'docs/ui-051-acceptance.md', 'docs/ui-050-acceptance.md', 'docs/csv-contract.md', 'docs/stage4-acceptance.md',
+  'docs/fix-052-acceptance.md', 'docs/ui-051-acceptance.md', 'docs/ui-050-acceptance.md', 'docs/csv-contract.md', 'docs/stage4-acceptance.md',
 ];
