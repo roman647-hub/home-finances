@@ -172,16 +172,19 @@ test('partial rules reject explicit contradictions and unresolved local referenc
  for(const decision of [{...expense,categoryId:'SALARY' as const},{economicType:'salary' as const,categoryId:'E04' as const},{...expense,direction:'in' as const},{...expense,fundingSource:{state:'known' as const,id:'missing',label:'Тест'}}])assert(validateRule(rule(decision)).length>0);
  assert.deepEqual(validateRule(rule({economicType:'expense',categoryId:'E04'})),[]);
 });
-test('allocated transfer and possible terminal payment cannot both auto-save, in either arrival order',async()=>{
- const source={...fact(),bankType:'transfer' as const,direction:'unknown' as const};
- const payment={...fact(),date:'2026-12-19',time:'13:00',accountMask:'*3456'};
- const db=await database();await saveRule({...rule(),conditions:{bankType:'transfer'},action:rule().action},undefined,db);await saveRule({...rule(),conditions:{bankType:'payment'}},undefined,db);
- assert.equal((await intakeOperation(source,{deliveryId:'parent',safeToAuto:true},db)).status,'saved');assert.equal((await intakeOperation(payment,{deliveryId:'terminal',safeToAuto:true},db)).status,'duplicate');assert.equal(await db.bankOperations.count(),1);
- await intakeOperation(payment,{deliveryId:'deferred-terminal',safeToAuto:false,manual:true,allowUnknown:true},db);
- await assert.rejects(editFinancialOperation(payment,1,rule().action,{allowUnknown:true},db),/повторный учет/);
- assert.equal((await db.bankOperations.get(payment.id))?.revision,1);
- const reverse=await database();await saveRule({...rule(),conditions:{bankType:'transfer'}},undefined,reverse);await saveRule({...rule(),conditions:{bankType:'payment'}},undefined,reverse);
- assert.equal((await intakeOperation(payment,{deliveryId:'terminal',safeToAuto:true},reverse)).status,'saved');assert.equal((await intakeOperation(source,{deliveryId:'parent',safeToAuto:true},reverse)).status,'duplicate');assert.equal(await reverse.bankOperations.count(),1);
+test('ordinary expense transfers and withdrawals do not block unrelated purchases in either arrival order',async()=>{
+ for(const bankType of ['transfer','withdrawal'] as const)for(const reverse of [false,true]){
+  const db=await database();
+  const source={...fact(),bankType,direction:'out' as const,amountMinor:50000};
+  const payment={...fact(),date:'2026-12-19',time:'13:00',accountMask:'*9002'};
+  await saveRule({...rule(),conditions:{bankType}},undefined,db);await saveRule({...rule(),conditions:{bankType:'payment'}},undefined,db);
+  for(const op of reverse?[payment,source]:[source,payment]){const r=await intakeOperation(op,{deliveryId:crypto.randomUUID(),safeToAuto:true},db);assert.equal(r.status,'saved',JSON.stringify({bankType,reverse,op:op.bankType,r}));}
+  const another={...fact(),date:'2026-12-20'};
+  assert.equal((await intakeOperation(another,{deliveryId:'manual-independent',manual:true,safeToAuto:false,action:rule().action},db)).status,'saved');
+  await editFinancialOperation(payment,1,rule().action,{allowUnknown:true},db);
+  assert.equal(await db.bankOperations.count(),3);
+  assert.equal((await intakeOperation({...another,id:crypto.randomUUID()},{deliveryId:'real-duplicate',safeToAuto:true},db)).status,'duplicate');
+ }
 });
 
 test('local directory import previews, validates references and never duplicates entries',async()=>{

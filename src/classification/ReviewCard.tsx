@@ -34,9 +34,10 @@ export function ReviewCard({draft,index,graph,action,onAction,allowUnknown,onAll
    {bundle&&[...bundle.missing,...bundle.errors].length>0&&<p className="field-note">Нужно уточнить: {[...new Set([...bundle.missing,...bundle.errors])].join(' · ')}</p>}
    {(duplicate||result?.status==='duplicate')&&<p className="warning">{result?.exactDuplicate?'Операция уже существует':'Похожая операция уже сохранена или была удалена. Автоматически повтор не добавляется.'}</p>}
    {result?.status==='duplicate'&&result.reasons.length>0&&<p className="warning">{result.reasons.join(' · ')}</p>}
-   {result?.status==='review'&&<p className="field-note">{result.reasons.join(' · ')}</p>}
+   {result?.status==='review'&&<p className={result.accountingRiskIds?.length?'warning':'field-note'}>{result.reasons.join(' · ')}</p>}
+   {!!result?.accountingRiskIds?.length&&<p className="field-note">Распределения для проверки: {result.accountingRiskIds.map(id=>{const f=graph.bankOperations.find(f=>f.id===id);return f?`${f.date} · ${f.party??'Без контрагента'} · ${money(f.amountMinor)}`:id;}).join('; ')}</p>}
    {result?.status==='cancelled'&&<p className="warning">Прием отменен. Для новой осознанной попытки разберите сообщение заново.</p>}
-   <label className="checkbox duplicate-option"><input type="checkbox" checked={draft.allowDuplicate} onChange={e=>onPatch({allowDuplicate:e.target.checked})}/>Это отдельная операция, разрешить совпадение</label>
+   <label className="checkbox duplicate-option"><input type="checkbox" checked={draft.allowDuplicate} onChange={e=>onPatch({allowDuplicate:e.target.checked})}/>{result?.accountingRiskIds?.length?'Подтверждаю: операция не связана с указанными распределениями':'Это отдельная операция, разрешить совпадение'}</label>
    <label className="checkbox"><input type="checkbox" checked={allowUnknown} onChange={e=>onAllowUnknown(e.target.checked)}/>Разрешаю сохранить с неопределенными признаками</label>
    <label className="checkbox"><input type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)}/>Запомнить правило</label>
    {remember&&<p className="field-note">{simple?`Условие: получатель «${fact!.party}», тип «${bankLabels[fact!.bankType]}». Без ограничения суммы и карты.`:'Для составных частей, комиссий и других назначений нужен расширенный редактор. Снимите флажок, чтобы сохранить только операцию.'}</p>}

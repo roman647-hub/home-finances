@@ -84,3 +84,24 @@ test('backup rejects transit mode on an ordinary payment and preserves database 
 test('editing a mode-only parent also requires impact consent even before terminal facts exist',async()=>{
  const db=await database(),parent=await add(db,1000,'transfer');await change(db,{kind:'mode',parentId:parent.id,mode:'terminal_payments'});const action={principal:[{amountMinor:null,decision:expense}]};await assert.rejects(editFinancialOperation(parent,parent.revision,action,{allowUnknown:false},db),/влияние/);const g=await change(db,{kind:'edit',operation:parent,revision:parent.revision,action,allowUnknown:false});assert.equal(g.accountingEvents[0].mode,'direct');assert.equal(total(g),1000);
 });
+
+test('explicit allocated transit asks for review, not duplicate consent; pending save remains available',async()=>{
+ const db=await database(),parent=await add(db,1000,'transfer');
+ await change(db,{kind:'mode',parentId:parent.id,mode:'allocated_transfer'});
+ const payment=bankFromDraft({...emptyDraft(),date:'2026-12-19',time:'13:00',amount:'4,00',party:'Другой синтетический магазин',account:'*9002',accountKind:'account'},'manual');
+ const action={principal:[{amountMinor:null,decision:expense}]};
+ const before=await readGraph(db);
+ const result=await intakeOperation(payment,{deliveryId:'risk-review',manual:true,safeToAuto:false,action},db);
+ assert.equal(result.status,'review');assert.deepEqual(result.accountingRiskIds,[parent.id]);assert.equal(result.duplicateIds,undefined);
+ assert.deepEqual(await readGraph(db),before);
+ assert.equal((await intakeOperation(payment,{deliveryId:'pending-save',manual:true,safeToAuto:false,allowUnknown:true},db)).status,'saved');
+ await assert.rejects(editFinancialOperation(payment,1,action,{allowUnknown:false},db),/повторный учет/);
+});
+test('fully covered allocated transit and terminal-owned expenses do not block new independent purchases',async()=>{
+ for(const mode of ['allocated_transfer','terminal_payments'] as const){
+  const db=await database(),parent=await add(db,1000,'transfer'),payment=await add(db,1000),part=partsFor(await readGraph(db),parent.id)[0];
+  await change(db,{kind:'terminal',parentId:parent.id,paymentId:payment.id,allocationId:part.id,amountMinor:1000,mode});
+  const next=bankFromDraft({...emptyDraft(),date:'2026-12-20',time:'14:00',amount:'3,00',party:'Новая синтетическая покупка',account:'*9002',accountKind:'account'},'manual');
+  assert.equal((await intakeOperation(next,{deliveryId:'independent',manual:true,safeToAuto:false,action:{principal:[{amountMinor:null,decision:expense}]}},db)).status,'saved');
+ }
+});

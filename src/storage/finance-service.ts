@@ -9,7 +9,7 @@ const RECEIPT_TTL = 30 * 24 * 60 * 60 * 1000;
 interface Receipt { operationId: string; state: 'saved' | 'cancelled'; expiresAt: number }
 export interface SaveResult {
   status: 'saved' | 'duplicate' | 'review' | 'cancelled' | 'replayed'; operationId?: string; automatic?: boolean;
-  reasons: string[]; duplicateIds?: string[]; ruleSaved?:boolean; exactDuplicate?:boolean;
+  reasons: string[]; duplicateIds?: string[]; accountingRiskIds?: string[]; ruleSaved?:boolean; exactDuplicate?:boolean;
 }
 function requireOpen(db: FinanceDB) { if (!db.isOpen()) throw new Error('База не открыта или обновлена в другом окне. Обновите приложение.'); }
 function tombstone(entityType: Tombstone['entityType'], entityId: string, revision: number, match: Tombstone['factMatch'] = null): Tombstone {
@@ -24,19 +24,17 @@ async function validateReferences(parts: Allocation[], db: FinanceDB) {
   }
 }
 async function terminalPaymentRisks(op:BankOperation,parts:Allocation[],all:BankOperation[],db:FinanceDB):Promise<string[]> {
-  const parent=(f:BankOperation)=>['transfer','withdrawal'].includes(f.bankType);
-  const terminal=(f:BankOperation)=>['payment','sbp_payment','debit'].includes(f.bankType);
-  if(!parent(op)&&!terminal(op))return [];
-  const events=new Map((await db.accountingEvents.toArray()).map(e=>[e.id,e.bankOperationId]));
-  const byFact=new Map<string,Allocation[]>();
-  for(const a of await db.allocations.toArray()){const id=events.get(a.eventId);if(id)byFact.set(id,[...byFact.get(id)??[],a]);}
-  const expenseParts=(list:Allocation[])=>list.filter(a=>a.component==='principal'&&a.economicType==='expense'&&a.classificationStatus==='confirmed');
-  const incoming=expenseParts(parts);
-  if(!incoming.length)return [];
-  return all.filter(f=>f.currency===op.currency&&(
-    terminal(op)&&parent(f)&&expenseParts(byFact.get(f.id)??[]).some(a=>incoming.some(b=>b.amountMinor<=a.amountMinor)) ||
-    parent(op)&&terminal(f)&&incoming.some(a=>expenseParts(byFact.get(f.id)??[]).some(b=>b.amountMinor<=a.amountMinor))
-  )).map(f=>f.id);
+  // Ordinary expense transfers are independent facts. Only an explicitly selected
+  // parent-owned transit mode can overlap a later terminal payment.
+  if(!['payment','sbp_payment','debit'].includes(op.bankType)||!parts.some(a=>a.component==='principal'&&a.economicType==='expense'&&a.classificationStatus==='confirmed'))return [];
+  const events=await db.accountingEvents.toArray(),allocations=await db.allocations.toArray(),links=await db.accountingLinks.toArray();
+  return all.filter(f=>{
+    if(!['transfer','withdrawal'].includes(f.bankType)||f.currency!==op.currency||f.date>op.date)return false;
+    const event=events.find(e=>e.bankOperationId===f.id);
+    if(event?.mode!=='allocated_transfer')return false;
+    return allocations.some(a=>a.eventId===event.id&&a.component==='principal'&&a.economicType==='expense'&&a.classificationStatus==='confirmed'&&
+      a.amountMinor>links.filter(l=>l.kind==='terminal_payment'&&l.allocationId===a.id).reduce((sum,l)=>sum+l.amountMinor,0));
+  }).map(f=>f.id);
 }
 async function putBundle(op: BankOperation, event: AccountingEvent, parts: Allocation[], db: FinanceDB) {
   const errors = validateBundle(op,event,parts); if (errors.length) throw new Error(errors.join('. '));
@@ -83,7 +81,7 @@ export async function intakeOperation(op: BankOperation, options: {
     }
     if (bundle.missing.length && (automatic || !!options.rememberRule || !options.allowUnknown)) return {status:'review',reasons:bundle.missing};
     const accountingRisks=await terminalPaymentRisks(op,bundle.allocations,all,db);
-    if(accountingRisks.length&&!options.allowDuplicate)return {status:'duplicate',duplicateIds:accountingRisks,reasons:['Есть распределенный перевод/снятие и возможный конечный платеж. Автоматический учет остановлен. Сохраните факт в ожидании и проверьте связь либо подтвердите независимую операцию.']};
+    if(accountingRisks.length&&!options.allowDuplicate)return {status:'review',accountingRiskIds:accountingRisks,reasons:['Есть распределенный перевод/снятие и возможный конечный платеж. Автоматический учет остановлен. Сохраните факт в ожидании и проверьте связь либо подтвердите независимую операцию.']};
     if(options.rememberRule&&rule&&!rules.some(r=>r.id===rule!.id)){if(await db.tombstones.get(`rule:${rule.id}`))throw new Error('ID правила уже использован');await db.rules.add(rule);}
     const fact = {...op,autoSaved:automatic};
     await putBundle(fact,bundle.event,bundle.allocations,db);
