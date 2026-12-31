@@ -41,9 +41,9 @@ test('rules CRUD, offline automatic text save, persistent result, edit and cance
 
 test('a missing date is the only requested bank field; conflicting rules prevent automatic saving',async({page})=>{
  await ready(page);await addRule(page);
- await parse(page,sms().split('\n')[1]);await expect(page.locator('article.draft').getByLabel('Дата',{exact:true})).toBeVisible();
+ await parse(page,sms().split('\n')[1]);await expect(page.locator('article.draft').getByRole('button',{name:'Сегодня',exact:true})).toBeVisible();
  await expect(page.locator('article.draft').getByLabel('Сумма, ₽',{exact:true})).toHaveCount(0);expect((await stored(page,'bankOperations')).length).toBe(0);
- await page.locator('article.draft').getByLabel('Дата',{exact:true}).fill('2026-12-18');await page.getByRole('button',{name:'Проверить и применить правила'}).click();await expect(page.locator('.save-toast')).toContainText('Операция сохранена');
+ await page.locator('article.draft').getByRole('button',{name:'Другая',exact:true}).click();await page.locator('article.draft').getByLabel('Дата',{exact:true}).fill('2026-12-18');await page.getByRole('button',{name:'Проверить и применить правила'}).click();await expect(page.locator('.save-toast')).toContainText('Операция сохранена');
  await addRule(page,'Противоречащее тестовое правило','E05');page.on('dialog',d=>d.accept());await parse(page,sms('12:01'));await expect(page.locator('article.draft')).toContainText('Противоречащие правила');expect((await stored(page,'bankOperations')).length).toBe(1);
 });
 

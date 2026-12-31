@@ -1,8 +1,11 @@
+import { LastOperationCard } from './LastOperationCard';
+import { QuickDate } from './QuickDate';
+import { bankFieldsChanged, patchIntakeDraft, fillMissingGroupDate } from './intake-ui';
 import { SaveToast } from './SaveToast';
 import { savedEntry, undoSaved, type SaveFeedback } from './save-feedback';
 import { ReportsPanel } from './reports/ReportsPanel';
 import { useEffect, useRef, useState } from 'react';
-import { emptyDraft, type Draft } from './domain';
+import { emptyDraft, validDate, type Draft } from './domain';
 import { liveQuery } from 'dexie';
 import { emptyGraph, type FinanceGraph, type LegacyChange, type RuleAction, type InputSource, type ClassificationRule } from './accounting/model';
 import { OperationList } from './accounting/OperationList';
@@ -128,7 +131,16 @@ export default function App() {
   useEffect(()=>{if(!notice)return;const id=setTimeout(()=>setNotice(''),2800);return()=>clearTimeout(id);},[notice]);
   function feedback() { setNotice(''); setError(''); }
   function patchDraft(id: string, patch: Partial<Draft>) {
-    setDrafts(rows => rows.map(d => d.id === id ? { ...d, ...patch } : d));
+    const draft=draftRows.current.find(d=>d.id===id);
+    if(draft&&bankFieldsChanged(draft,patch)){
+      setResults(rows=>{if(rows[id]?.status==='cancelled')return rows;const next={...rows};delete next[id];return next;});
+      setUnknowns(rows=>({...rows,[id]:false}));setReviewed(rows=>({...rows,[id]:false}));
+    }
+    setDrafts(rows => rows.map(d => d.id === id ? patchIntakeDraft(d,patch) : d));
+  }
+  function setGroupDate(group:string,date:string){
+    const next=fillMissingGroupDate(draftRows.current,group,date);
+    for(const d of next){const old=draftRows.current.find(row=>row.id===d.id);if(old&&d.date!==old.date)patchDraft(d.id,{date:d.date});}
   }
   async function finishSaves(savedIds:string[],ruleSaved=false,failed=false) {
     const next=await reload();if(!next)return;
@@ -314,7 +326,7 @@ export default function App() {
           <p className="privacy-note"><span aria-hidden="true">◈</span> Изображение не отправляется в интернет и не сохраняется в базе.</p>
         </div></IntakePanel>
         {(automaticIntake||busy)&&<div className="intake-progress" role="status">{busy?`${ocrStatus} · ${progress}%`:'Проверяем операции…'}{busy&&<button className="text-button" onClick={stopOCR}>Отменить</button>}</div>}
-        <section className="review-overview" hidden={reviewing||automaticIntake||busy}><button className="review-compact" onClick={()=>setScanView('review')}><span>Требуют проверки</span><strong>{queue.total}</strong><span aria-hidden="true">›</span></button></section>
+        <section className="review-overview" hidden={reviewing||automaticIntake||busy}><button className="review-compact" onClick={()=>setScanView('review')}><span>Требуют проверки</span><strong>{queue.total}</strong><span aria-hidden="true">›</span></button><LastOperationCard graph={graph} disabled={locked} onOpen={id=>{setOperationFilter('all');setEditRequested(id);setTab('operations');}}/></section>
         <section className="results" hidden={!reviewing}>
           <button className="text-button" onClick={()=>setScanView('home')}>← Добавить операции</button>
           <div className="review-links">
@@ -324,11 +336,11 @@ export default function App() {
           {queue.total === 0 && <div className="empty"><span aria-hidden="true">≋</span><h3>{scanned ? 'Не удалось выделить операции' : 'Здесь появятся операции'}</h3><p>После распознавания проверьте сумму, получателя, карту и дату. Полные однозначные операции с подтвержденным правилом сохраняются автоматически; остальные требуют проверки.</p></div>}
           <fieldset disabled={locked} className="plain-fieldset">
             {groups.map(group => <section key={group} className="draft-group">
-              <div className="group-heading"><strong>{group}</strong><label>Дата для этой группы<input type="date" aria-label={`Дата группы: ${group}`} onChange={e => {
-                const date = e.target.value; setDrafts(rows => rows.map(d => d.group === group && !['saved','replayed'].includes(results[d.id]?.status) ? { ...d, date } : d));
-              }} /></label></div>
+              {drafts.filter(d=>d.group===group).length>1&&<div className="group-heading"><strong>{group}</strong>
+                {drafts.filter(d=>d.group===group&&!validDate(d.date)).length>1&&<QuickDate value="" label={`Дата группы: ${group}`} onChange={date=>setGroupDate(group,date)}/>}
+              </div>}
               {drafts.filter(d=>d.group===group).map((draft,index)=><ReviewCard key={draft.id} draft={draft} index={index} graph={graph}
-                action={actions[draft.id]} onAction={action=>setActions(rows=>({...rows,[draft.id]:action}))}
+                action={actions[draft.id]} onAction={action=>{setActions(rows=>({...rows,[draft.id]:action}));setUnknowns(rows=>({...rows,[draft.id]:false}));setResults(rows=>{if(rows[draft.id]?.status!=='review')return rows;const next={...rows};delete next[draft.id];return next;});}}
                 allowUnknown={!!unknowns[draft.id]} onAllowUnknown={value=>setUnknowns(rows=>({...rows,[draft.id]:value}))}
                 reviewed={!!reviewed[draft.id]} onReviewed={value=>setReviewed(rows=>({...rows,[draft.id]:value}))}
                 onPatch={patch=>patchDraft(draft.id,patch)} onSave={rule=>void saveDrafts([draft],false,undefined,rule)} onDefer={()=>void saveDrafts([draft],true)}

@@ -3,6 +3,7 @@ export const files = [
   '.gitignore', 'README.md', 'package.json', 'package-lock.json',
   'tsconfig.json', 'vite.config.ts', 'index.html', 'playwright.config.ts',
   '.github/workflows/deploy.yml',
+  'src/intake-ui.ts', 'src/QuickDate.tsx', 'src/LastOperationCard.tsx', 'tests/intake-ui.test.ts', 'tests/e2e/quick-date.spec.ts', 'docs/ui-053-acceptance.md',
   'src/save-feedback.ts', 'src/SaveToast.tsx', 'src/UIIcon.tsx', 'src/accounting/review.ts',
   'public/icons/logo.svg', 'public/icons/icon-192.png', 'public/icons/icon-512.png',
   'public/icons/maskable-192.png', 'public/icons/maskable-512.png', 'public/icons/apple-touch-icon-180.png',
