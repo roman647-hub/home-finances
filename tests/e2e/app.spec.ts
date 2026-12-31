@@ -8,7 +8,7 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
   await page.getByRole('button', { name: 'Вручную' }).click();
   const card = page.locator('article.draft');
   await card.getByLabel('Сумма, ₽').fill('123,45');
-  await card.getByLabel('Дата', { exact: true }).fill('2026-12-18');
+  await card.getByRole('button', {name:'Другая',exact:true}).click();await card.getByLabel('Дата', { exact: true }).fill('2026-12-18');
   await card.getByLabel('Время операции').fill('12:00');
   await card.getByLabel('Получатель / отправитель').fill('Тестовый магазин');
   await card.getByLabel('Карта / счет').fill('*1234');
@@ -18,7 +18,7 @@ test('manual review, persistence, duplicate detection, backup and offline relaun
   await page.getByRole('button', { name: '+ Добавить вручную', exact:true }).click();
   const repeated = page.locator('article.draft').last();
   await repeated.getByLabel('Сумма, ₽').fill('123,45');
-  await repeated.getByLabel('Дата', { exact: true }).fill('2026-12-18');
+  await repeated.getByRole('button', {name:'Другая',exact:true}).click();await repeated.getByLabel('Дата', { exact: true }).fill('2026-12-18');
   await repeated.getByLabel('Время операции').fill('12:00');
   await repeated.getByLabel('Получатель / отправитель').fill('Тестовый магазин');
   await repeated.getByLabel('Карта / счет').fill('*1234');
